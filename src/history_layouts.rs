@@ -272,7 +272,7 @@ pub(super) fn dsh(root: &Path, canceled: &dyn Fn() -> bool, found: &mut Discover
     }
 }
 
-fn dsh_source(
+pub(super) fn dsh_source(
     path: &Path,
     mtime: i64,
     canceled: &dyn Fn() -> bool,
@@ -332,7 +332,7 @@ pub(super) fn muse(root: &Path, canceled: &dyn Fn() -> bool, found: &mut Discove
     );
 }
 
-fn muse_source(
+pub(super) fn muse_source(
     path: &Path,
     mtime: i64,
     canceled: &dyn Fn() -> bool,

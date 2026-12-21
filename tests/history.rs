@@ -51,7 +51,7 @@ fn compressed(s: &str) -> Vec<u8> {
 
 #[test]
 fn archive_requires_an_explicit_home_and_recognizes_all_harnesses() {
-    assert_eq!(Harness::ALL.len(), 12);
+    assert_eq!(Harness::ALL.len(), 13);
     for h in Harness::ALL {
         assert_eq!(h.to_string().parse::<Harness>().unwrap(), h);
     }

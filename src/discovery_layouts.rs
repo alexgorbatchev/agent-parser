@@ -148,7 +148,18 @@ pub(super) fn codex_source(
     }
     let fallback = parts
         .last()
-        .and_then(|name| parse_codex_rollout_path(name).ok());
+        .and_then(|name| parse_codex_rollout_path(name).ok())
+        .map(|rollout| rollout.session_id);
+    codex_file(path, modified_at, found, archived, fallback);
+}
+
+pub(super) fn codex_file(
+    path: &Path,
+    modified_at: i64,
+    found: &mut Discovery,
+    archived: bool,
+    fallback: Option<String>,
+) {
     let mut source = SessionSource::new(Harness::Codex, "", path, modified_at);
     source.archived = archived;
     let read = || -> Result<Option<Value>, Error> {
@@ -177,13 +188,18 @@ pub(super) fn codex_source(
             }
             .into();
         }
-        Ok(None) if !compressed && path.with_extension("jsonl.zst").is_file() => return,
+        Ok(None)
+            if path.extension().is_some_and(|ext| ext == "jsonl")
+                && path.with_extension("jsonl.zst").is_file() =>
+        {
+            return;
+        }
         Err(e) => found.report(path, e),
         _ => {}
     }
     if source.session_id.is_empty() {
-        let Some(rollout) = fallback else { return };
-        source.session_id = rollout.session_id;
+        let Some(id) = fallback else { return };
+        source.session_id = id;
     }
     found.sources.push(source);
 }

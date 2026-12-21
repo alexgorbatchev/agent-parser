@@ -29,6 +29,7 @@ mod pi;
 mod session;
 mod skill;
 mod sqlite;
+mod t3;
 mod validation;
 pub use activity::{
     agy_activity_timestamp, claude_code_activity_timestamp, codex_activity_timestamp,
@@ -47,8 +48,8 @@ pub use codex::{
 pub use codex_rollout::{CodexRolloutFilenameInfo, parse_codex_rollout_path};
 pub use common::Error;
 pub use discovery::{
-    DiscoverOptions, Discovery, Harness, SessionSource, discover_archive, discover_sessions,
-    discover_sessions_until, open_transcript,
+    DiscoverOptions, Discovery, Harness, SessionReader, SessionSource, discover_archive,
+    discover_custom, discover_sessions, discover_sessions_until, open_transcript,
 };
 pub use duration::parse_go_duration;
 pub use file_modification::normalize_file_modification;

@@ -12,10 +12,14 @@ use std::{
 };
 use walkdir::WalkDir;
 
+#[path = "custom.rs"]
+mod custom;
 #[path = "history_layouts.rs"]
 mod history;
 #[path = "discovery_layouts.rs"]
 mod layouts;
+
+pub use custom::{SessionReader, discover_custom};
 
 const MAX_LINE_BYTES: u64 = 256 << 20;
 
@@ -24,6 +28,7 @@ const MAX_LINE_BYTES: u64 = 256 << 20;
 #[serde(rename_all = "kebab-case")]
 pub enum Harness {
     Agy,
+    #[serde(alias = "claude")]
     ClaudeCode,
     Codex,
     Opencode,
@@ -35,10 +40,12 @@ pub enum Harness {
     Grok,
     Grokbot,
     Muse,
+    #[serde(rename = "t3-code", alias = "t3code")]
+    T3Code,
 }
 
 impl Harness {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Pi,
@@ -51,6 +58,7 @@ impl Harness {
         Self::Grok,
         Self::Grokbot,
         Self::Muse,
+        Self::T3Code,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -67,6 +75,7 @@ impl Harness {
             Self::Grok => "grok",
             Self::Grokbot => "grokbot",
             Self::Muse => "muse",
+            Self::T3Code => "t3-code",
         }
     }
 }
@@ -81,6 +90,11 @@ impl FromStr for Harness {
     type Err = Error;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
+        let name = match name {
+            "claude" => "claude-code",
+            "t3code" => "t3-code",
+            other => other,
+        };
         Self::ALL
             .into_iter()
             .find(|harness| harness.as_str() == name)
@@ -91,8 +105,10 @@ impl FromStr for Harness {
 /// A transcript, or a session within a shared SQLite database.
 /// Timestamps are in Unix milliseconds.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionSource {
-    pub harness: Harness,
+pub struct SessionSource<R = Harness> {
+    pub harness: R,
+    /// Name supplied for a custom agent. Absent for standard discovery.
+    pub custom_agent: Option<String>,
     pub session_id: String,
     pub parent_session_id: String,
     pub path: PathBuf,
@@ -106,10 +122,11 @@ pub struct SessionSource {
     pub modified_at: i64,
 }
 
-impl SessionSource {
-    fn new(harness: Harness, session_id: &str, path: &Path, modified_at: i64) -> Self {
+impl<R> SessionSource<R> {
+    pub fn new(harness: R, session_id: &str, path: &Path, modified_at: i64) -> Self {
         Self {
             harness,
+            custom_agent: None,
             session_id: session_id.into(),
             parent_session_id: String::new(),
             path: path.into(),
@@ -133,10 +150,18 @@ pub struct DiscoverOptions {
 }
 
 /// Readable sessions and independent discovery errors. Errors retain partial results.
-#[derive(Debug, Default)]
-pub struct Discovery {
-    pub sources: Vec<SessionSource>,
+#[derive(Debug)]
+pub struct Discovery<R = Harness> {
+    pub sources: Vec<SessionSource<R>>,
     pub errors: Vec<Error>,
+}
+impl<R> Default for Discovery<R> {
+    fn default() -> Self {
+        Self {
+            sources: vec![],
+            errors: vec![],
+        }
+    }
 }
 
 /// Discover stored sessions without modifying their files or databases.
@@ -195,6 +220,11 @@ fn discover(
             break;
         }
         match harness {
+            Harness::T3Code => crate::t3::discover(
+                &configured("T3CODE_HOME").unwrap_or_else(|| home.join(".t3")),
+                is_canceled,
+                &mut found,
+            ),
             Harness::Cursor => history::cursor(
                 &configured("CURSOR_DATA_DIR")
                     .unwrap_or_else(|| home.join(".cursor"))
@@ -231,14 +261,10 @@ fn discover(
             Harness::Muse => history::muse(&home.join("agents"), is_canceled, &mut found),
             Harness::Grokbot => {
                 let db = home.join("sand-data/search-index.db");
-                if db.is_file() {
-                    match crate::grokbot::sessions(&db, is_canceled) {
-                        Ok(rows) => found.sources.extend(
-                            rows.into_iter()
-                                .map(|(id, time)| SessionSource::new(harness, &id, &db, time)),
-                        ),
-                        Err(error) => found.report(&db, error),
-                    }
+                if db.is_file()
+                    && let Err(error) = harness.discover_file(&db, 0, is_canceled, &mut found)
+                {
+                    found.report(&db, error);
                 }
             }
             Harness::ClaudeCode => {
@@ -424,8 +450,8 @@ fn modified_at(meta: &Metadata) -> i64 {
         .unwrap_or_default()
 }
 
-impl Discovery {
-    fn report(&mut self, path: &Path, error: impl fmt::Display) {
+impl<R> Discovery<R> {
+    pub fn report(&mut self, path: &Path, error: impl fmt::Display) {
         self.errors.push(Error::Invalid(format!(
             "discovering {}: {error}",
             path.display()
@@ -443,7 +469,7 @@ pub(crate) fn bounded_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Res
 }
 
 fn pi_header(path: &Path) -> Result<Value, Error> {
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = open_transcript(path)?;
     let mut line = Vec::new();
     bounded_line(&mut reader, &mut line)?;
     let header: Value = serde_json::from_slice(&line)?;

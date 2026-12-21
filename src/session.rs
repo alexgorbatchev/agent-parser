@@ -7,8 +7,8 @@ use std::{collections::HashMap, path::Path};
 
 /// Read a discovered session. Return false from the callback to stop. Errors
 /// after a delivered prefix are returned to the caller, without retracting it.
-pub fn visit_session_events(
-    source: &SessionSource,
+pub fn visit_session_events<R: SessionReader>(
+    source: &SessionSource<R>,
     mut visit: impl FnMut(ParsedEvent) -> bool,
 ) -> Result<(), Error> {
     let cwd = source.cwd.to_string_lossy();
@@ -21,8 +21,17 @@ pub fn visit_session_events(
         }
         visit(event)
     };
+    source.harness.visit(source, &mut emit)
+}
+
+pub(crate) fn visit_builtin(
+    source: &SessionSource,
+    mut emit: &mut dyn FnMut(ParsedEvent) -> bool,
+) -> Result<(), Error> {
     let path = &source.path;
+    let cwd = source.cwd.to_string_lossy();
     match source.harness {
+        Harness::T3Code => return t3::visit(source, emit),
         Harness::Gemini => return gemini::visit(source, &mut emit),
         Harness::Grokbot => return grokbot::visit(path, &source.session_id, &mut emit),
         Harness::Opencode => {
@@ -86,7 +95,9 @@ pub fn visit_session_events(
             Harness::Dsh => parse_dsh_line(&line)?,
             Harness::Muse => parse_muse_line(&line)?,
             Harness::Grok => times.parse(&line)?,
-            Harness::Gemini | Harness::Grokbot | Harness::Opencode => unreachable!(),
+            Harness::Gemini | Harness::Grokbot | Harness::Opencode | Harness::T3Code => {
+                unreachable!()
+            }
         };
         if !events.into_iter().all(&mut emit) {
             return Ok(());

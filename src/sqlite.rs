@@ -1,5 +1,14 @@
-use rusqlite::Connection;
+use crate::Error;
+use rusqlite::{Connection, OpenFlags};
 use std::collections::HashSet;
+use std::path::Path;
+
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection, Error> {
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?)
+}
 
 /// Project a fixed list of known columns, tolerating optional fields missing
 /// from older databases. Only caller-supplied constants become SQL text.

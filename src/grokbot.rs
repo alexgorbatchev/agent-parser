@@ -1,21 +1,14 @@
+use crate::sqlite::open_read_only;
 use crate::{Error, ParsedEvent, history::Events};
-use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
 const VALID: &str = "typeof(agent_id)='text' AND typeof(role)='text' AND typeof(body)='text' AND typeof(timestamp_ms)='integer'";
-
-fn open(path: &Path) -> Result<Connection, Error> {
-    Ok(Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?)
-}
 
 pub(crate) fn sessions(
     path: &Path,
     canceled: &dyn Fn() -> bool,
 ) -> Result<Vec<(String, i64)>, Error> {
-    let db = open(path)?;
+    let db = open_read_only(path)?;
     let mut stmt = db.prepare(&format!(
         "SELECT agent_id,max(timestamp_ms) FROM messages WHERE {VALID} GROUP BY agent_id"
     ))?;
@@ -37,7 +30,7 @@ pub(crate) fn visit(
     id: &str,
     visit: &mut dyn FnMut(ParsedEvent) -> bool,
 ) -> Result<(), Error> {
-    let db = open(path)?;
+    let db = open_read_only(path)?;
     let mut stmt = db.prepare(&format!(
         "SELECT role,body,timestamp_ms FROM messages WHERE agent_id=? AND {VALID}
          ORDER BY seq IS NULL,seq,timestamp_ms,id"

@@ -1,4 +1,4 @@
-`agent-parser` turns Claude Code, Pi, Codex, Antigravity (`agy`), OpenCode, Gemini CLI, Cursor, GitHub Copilot CLI, Grok CLI, DeepSeek Harness, Muse and Grok Bot transcripts into typed Rust events for session viewers, observers, and usage analysis.
+`agent-parser` turns Claude Code, Pi, Codex, Antigravity (`agy`), OpenCode, Gemini CLI, Cursor, GitHub Copilot CLI, Grok CLI, DeepSeek Harness, Muse, Grok Bot and T3 Code transcripts into typed Rust events for session viewers, observers, and usage analysis.
 
 The [reader inventory](https://github.com/alexgorbatchev/agent-parser/blob/main/docs/session-readers.md) lists native layouts, the pinned Agent History comparison and archive limitations. The [harness schemas](https://github.com/alexgorbatchev/agent-parser/tree/main/docs/harness-logs) describe the recorded fields.
 
@@ -7,7 +7,7 @@ The [reader inventory](https://github.com/alexgorbatchev/agent-parser/blob/main/
 - **Transcript parsing**: Converts individual JSONL records into normalized lifecycle, text, reasoning, tool, question, summary, usage, and error events.
 - **Streaming state**: Correlates Claude Code usage blocks and carries Codex model and rate-limit state between records.
 - **Headless output**: Normalizes live Claude Code, Codex, and Antigravity streams and retains the latest runner result.
-- **Session discovery**: Finds persisted transcripts and OpenCode sessions, including archives, forks, and subagents.
+- **Session discovery**: Finds stored sessions, including archives, forks, and subagents. T3 Code reads current and legacy SQLite projections. Custom agents can reuse built-in readers or supply a new one.
 - **File changes**: Normalizes write, edit, and delete operations, including recorded Codex file moves and unified diff hunks.
 - **OpenCode snapshots**: Reads sessions, messages, parts, projects, and pending permissions from SQLite, and reconstructs event timelines in native sequence on 2.x and timestamp order on 1.x.
 - **Antigravity metadata**: Reads conversation summaries, parent links, and workspace paths from native SQLite stores and legacy JSON sidecars.
@@ -29,7 +29,7 @@ The [reader inventory](https://github.com/alexgorbatchev/agent-parser/blob/main/
 - Antigravity reads native `USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, and `SYSTEM_MESSAGE` records from full or compact transcripts. Tool results match pending calls in recorded order; a new user turn clears pending calls. Token totals include input, output, and cache reads; reasoning remains separate. Token-total overflow returns an error without changing parser state.
 - Parsers require mutable access. Use separate instances for independent streams, and synchronize externally when sharing an instance between threads.
 - Skill events identify user and model invocations. Detection uses recorded tool inputs and parses literal shell arguments without executing transcript commands.
-- Session discovery reads harness-specific directories and OpenCode databases. It returns partial results alongside filesystem and decoding errors. Compressed transcripts stream through the same buffered interface as plain files.
+- Session discovery reads harness-specific directories and SQLite stores. It returns partial results alongside filesystem and decoding errors. Compressed transcripts stream through the same buffered interface as plain files.
 - Event timestamps are milliseconds since the Unix epoch. Cursor, Copilot, DeepSeek Harness, Gemini, Grok and Muse use zero when time is unavailable. Other parsers fall back to the current time. Claude Code first inherits its last recorded timestamp. Codex lifecycle timestamps recorded as integer seconds are converted to milliseconds.
 - OpenCode filesystem SQLite databases open read-only with a five-second busy timeout. Snapshot reads use one transaction; callers can interrupt running queries through `interrupt_handle()`. SQLite calls block. `:memory:` creates an isolated in-memory database; `new(connection)` keeps the supplied connection's access policy.
 - Antigravity metadata reads open existing SQLite files read-only with a 100 ms busy timeout. Summary reads use one transaction, support an absent parent-index table, and retain database errors. Workspace reads prefer a nonempty legacy JSON `cwd`, then decode the native trajectory protobuf, limited to 1 MiB. File URIs become platform paths with percent escapes decoded. These helpers read only the paths supplied by the caller; they do not discover sessions or launch the harness.
@@ -104,7 +104,60 @@ fn main() -> Result<(), agent_parser::Error> {
 }
 ```
 
-`open_transcript(path)` buffers plain and Zstandard transcripts. For individual records use `parse_cursor_line`, `parse_copilot_line`, `parse_grok_line`, `parse_dsh_line` or `parse_muse_line`. These functions take a byte slice. The session visitor handles Grok timing sidecars, Muse fork boundaries, Gemini edits and both SQLite formats.
+`open_transcript(path)` buffers plain and Zstandard transcripts. For individual records use `parse_cursor_line`, `parse_copilot_line`, `parse_grok_line`, `parse_dsh_line` or `parse_muse_line`. These functions take a byte slice. The session visitor handles Grok timing sidecars, Muse fork boundaries, Gemini edits and SQLite sessions. T3 Code uses the name `t3-code` and is included in default discovery. Select either T3 or the underlying provider when counting usage for the same work.
+
+### Custom agents
+
+Use `discover_custom` to assign a name to transcripts in another location. A built-in reader keeps its native parser and the resulting sources carry the custom name separately. The same visitor works for a copied T3 Code database and a custom directory of Claude Code sessions.
+
+```rust,no_run
+use agent_parser::{Harness, discover_custom, visit_session_events};
+use std::path::Path;
+
+fn main() -> Result<(), agent_parser::Error> {
+    let home = Path::new("/archive/home");
+    for (name, reader, pattern) in [
+        ("mybot", Harness::ClaudeCode, "~/.mybot/sessions/*.jsonl"),
+        ("team", Harness::T3Code, "exports/**/statev2.sqlite"),
+    ] {
+        let found = discover_custom(home, name, reader, &[pattern], || false);
+        for error in found.errors {
+            eprintln!("{error}");
+        }
+        for source in found.sources {
+            visit_session_events(&source, |event| {
+                println!("{name} {} {}", source.session_id, event.event_type);
+                true
+            })?;
+        }
+    }
+    Ok(())
+}
+```
+
+For a new storage format, implement `SessionReader` and pass that reader instead of a `Harness`. By default each file yields one session named after its stem. Override `discover_file` for a shared database or native IDs. Use `SessionSource::new` to construct each source, and return as soon as the visitor requests a stop. Readers run in the caller's process and are responsible for opening stores read-only.
+
+```rust
+use agent_parser::{Error, EventData, ParsedEvent, SessionReader, SessionSource, open_transcript};
+use std::io::BufRead;
+
+#[derive(Clone)]
+struct Notes;
+
+impl SessionReader for Notes {
+    fn visit(&self, source: &SessionSource<Self>, emit: &mut dyn FnMut(ParsedEvent) -> bool)
+        -> Result<(), Error>
+    {
+        for line in open_transcript(&source.path)?.lines() {
+            let data = EventData { content: Some(line?), ..Default::default() };
+            if !emit(ParsedEvent { event_type: "agent_message".into(), data, ..Default::default() }) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+```
 
 ### Prompt and path helpers
 

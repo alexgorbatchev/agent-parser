@@ -17,12 +17,18 @@ mod common;
 mod discovery;
 mod duration;
 mod file_modification;
+mod gemini;
+mod grokbot;
+mod history;
 mod live;
 mod opencode_db;
 mod opencode_events;
 mod opencode_types;
+mod opencode_v2;
 mod pi;
+mod session;
 mod skill;
+mod sqlite;
 mod validation;
 pub use activity::{
     agy_activity_timestamp, claude_code_activity_timestamp, codex_activity_timestamp,
@@ -41,14 +47,18 @@ pub use codex::{
 pub use codex_rollout::{CodexRolloutFilenameInfo, parse_codex_rollout_path};
 pub use common::Error;
 pub use discovery::{
-    DiscoverOptions, Discovery, Harness, SessionSource, discover_sessions, discover_sessions_until,
-    open_transcript,
+    DiscoverOptions, Discovery, Harness, SessionSource, discover_archive, discover_sessions,
+    discover_sessions_until, open_transcript,
 };
 pub use duration::parse_go_duration;
 pub use file_modification::normalize_file_modification;
+pub use history::{
+    parse_copilot_line, parse_cursor_line, parse_dsh_line, parse_grok_line, parse_muse_line,
+};
 pub use live::{LiveParser, LiveResult};
 pub use opencode_db::OpencodeDb;
 pub use opencode_events::reconstruct_session_events;
 pub use opencode_types::*;
 pub use pi::{extract_pi_title_from_prompt, parse_pi_line};
+pub use session::visit_session_events;
 pub use skill::{SkillInvocation, SkillSource};

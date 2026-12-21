@@ -78,11 +78,11 @@ export interface ICodexRolloutFilenameInfo {
 export function parseCodexRolloutPath(filePath: string): ICodexRolloutFilenameInfo | null {
   const normalized = filePath.replace(/\\/g, "/");
   const match = normalized.match(
-    /\/sessions\/(\d{4})\/(\d{2})\/(\d{2})\/rollout-([^/]+)-([0-9a-fA-F-]+)\.jsonl$/,
+    /\/(?:sessions|archived_sessions)\/(\d{4})\/(\d{2})\/(\d{2})\/rollout-([^/]+)-([0-9a-fA-F-]+)\.jsonl(?:\.zst)?$/,
   );
   if (!match || !match[1] || !match[2] || !match[3] || !match[4] || !match[5]) {
     // Fallback for flat or non-standard paths
-    const filenameMatch = normalized.match(/rollout-([^/]+)-([0-9a-fA-F-]+)\.jsonl$/);
+    const filenameMatch = normalized.match(/rollout-([^/]+)-([0-9a-fA-F-]+)\.jsonl(?:\.zst)?$/);
     if (filenameMatch && filenameMatch[1] && filenameMatch[2]) {
       return {
         filePath,
@@ -380,6 +380,10 @@ export interface ICodexSessionMetaPayload {
    * the subagent's turns or items.
    */
   readonly subagent_history_start_ordinal?: number;
+  /** Source thread of an explicit fork. */
+  readonly forked_from_id?: string;
+  /** Ordinals below this exclusive end belong to the inherited prefix. */
+  readonly forked_from_ordinal_exclusive?: number;
   /**
    * Prefix of another paginated rollout this one continues: this file's records start at
    * `end_ordinal_exclusive`, and the prefix lives in the rollout `thread_id` names.
@@ -1217,3 +1221,16 @@ export interface ICodexExecRecord {
   message?: string;
 }
 export interface ICodexExecError { message: string; }
+
+
+// Older exported rollouts can omit a response payload discriminator.
+export interface ICodexLegacyStart {
+  readonly type: "session.start";
+  readonly payload: Partial<ICodexSessionMetaPayload>;
+}
+
+export interface ICodexLegacyMessage {
+  readonly ah_cloud_text?: boolean;
+  readonly role: "user" | "assistant";
+  readonly content: readonly unknown[];
+}

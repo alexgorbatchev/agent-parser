@@ -39,6 +39,12 @@ pub fn codex_activity_timestamp(line: &[u8]) -> Result<Option<i64>, Error> {
                 | "error"
                 | "item_completed"
         ),
+        "response_item"
+            if raw["payload"]["type"].is_null()
+                && matches!(s(&raw["payload"], "role"), "user" | "assistant") =>
+        {
+            true
+        }
         "response_item" => matches!(
             payload_kind(&raw)?,
             "message"
@@ -63,7 +69,11 @@ pub fn codex_activity_timestamp(line: &[u8]) -> Result<Option<i64>, Error> {
 pub fn agy_activity_timestamp(line: &[u8]) -> Result<Option<i64>, Error> {
     let raw = envelope(line)?;
     match s(&raw, "type") {
+        "USER_INPUT" if !matches!(s(&raw, "source"), "" | "USER_EXPLICIT") => Ok(None),
         "USER_INPUT" | "PLANNER_RESPONSE" | "GENERIC" => activity_time(&raw["created_at"]),
+        _ if s(&raw, "source") == "MODEL" && !s(&raw, "content").is_empty() => {
+            activity_time(&raw["created_at"])
+        }
         _ => Ok(None),
     }
 }

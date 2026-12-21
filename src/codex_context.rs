@@ -3,15 +3,18 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-pub(crate) fn is_context(input: &Value) -> bool {
+pub(crate) fn strip_context(input: &mut Value) -> bool {
     if let Some(text) = input.as_str() {
         return contextual_text(text);
     }
-    input
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|part| s(part, "type") == "input_text" && contextual_text(s(part, "text")))
+    if let Some(parts) = input.as_array_mut() {
+        let before = parts.len();
+        parts.retain(|part| {
+            !matches!(s(part, "type"), "input_text" | "text") || !contextual_text(s(part, "text"))
+        });
+        return before != 0 && parts.is_empty();
+    }
+    false
 }
 
 fn contextual_text(text: &str) -> bool {
@@ -19,6 +22,7 @@ fn contextual_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let tags = [
         "environment_context",
+        "system",
         "agent_message_board_notification",
         "skill",
         "user_shell_command",

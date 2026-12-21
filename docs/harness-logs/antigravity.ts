@@ -78,6 +78,13 @@ export type AgyTranscriptStepType =
   | "USER_INPUT"
   | "PLANNER_RESPONSE"
   | "GENERIC"
+  | "VIEW_FILE"
+  | "RUN_COMMAND"
+  | "LIST_DIRECTORY"
+  | "GREP_SEARCH"
+  | "WRITE_TO_FILE"
+  | "REPLACE_FILE_CONTENT"
+  | "MULTI_REPLACE_FILE_CONTENT"
   | "SYSTEM_MESSAGE"
   | string;
 
@@ -297,3 +304,24 @@ export type AgyLiveEvent =
   | IAgyLiveInitEvent
   | IAgyLiveStepUpdateEvent
   | IAgyLiveResultEvent;
+
+// Optional archive and workspace metadata near the brain directory.
+export interface IAgyConversationFtsRow {
+  readonly conversation_id: string;
+  readonly archived: string | number | null;
+}
+
+export interface IAgyCachedSummary {
+  readonly WorkspaceURIs?: readonly string[];
+}
+
+export interface IAgyCachedConversation {
+  readonly summary?: IAgyCachedSummary;
+}
+
+export interface IAgyConversationMetadata {
+  readonly conversations: Record<string, IAgyCachedConversation>;
+}
+
+/** cache/last_conversations.json maps workspace paths to conversation IDs. */
+export type AgyLastConversations = Record<string, string>;

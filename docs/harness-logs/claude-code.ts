@@ -1158,10 +1158,18 @@ export interface IClaudeUnknownRecord {
   [key: string]: unknown;
 }
 
+/** A fork pointing to its parent instead of copying earlier messages. */
+export interface IClaudeForkContextRef {
+  readonly type: "fork-context-ref";
+  readonly parentSessionId: string;
+  readonly parentLastUuid?: string;
+}
+
 /**
  * Top-level discriminated union of all records that can appear in a Claude Code JSONL transcript.
  */
 export type IClaudeLogEntry =
+  | IClaudeForkContextRef
   | IClaudeAssistantRecord
   | IClaudeUserRecord
   | IClaudeAttachmentRecord

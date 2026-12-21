@@ -19,8 +19,8 @@ static PATHS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
     let id = r"([0-9a-zA-Z_-]+)";
     let uuid = r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
     [
-        format!(r"(?:^|/)sessions/(\d{{4}})/(\d{{2}})/(\d{{2}})/rollout-{timestamp}-{id}\.jsonl$"),
-        format!(r"(?:^|/)sessions/(\d{{4}})/(\d{{2}})/(\d{{2}})/rollout-(.+?)-{uuid}\.jsonl$"),
+        format!(r"(?:^|/)(?:sessions|archived_sessions)/(\d{{4}})/(\d{{2}})/(\d{{2}})/rollout-{timestamp}-{id}\.jsonl$"),
+        format!(r"(?:^|/)(?:sessions|archived_sessions)/(\d{{4}})/(\d{{2}})/(\d{{2}})/rollout-(.+?)-{uuid}\.jsonl$"),
         format!(r"(?:^|/)rollout-{timestamp}-{id}\.jsonl$"),
         format!(r"(?:^|/)rollout-(.+?)-{uuid}\.jsonl$"),
     ]
@@ -31,7 +31,7 @@ static PATHS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
 pub fn parse_codex_rollout_path(path: &str) -> Result<CodexRolloutFilenameInfo, Error> {
     let normalized = path.replace('\\', "/");
     for pattern in PATHS.iter() {
-        if let Some(c) = pattern.captures(&normalized) {
+        if let Some(c) = pattern.captures(normalized.strip_suffix(".zst").unwrap_or(&normalized)) {
             let partitioned = c.len() == 6;
             let offset = if partitioned { 4 } else { 1 };
             return Ok(CodexRolloutFilenameInfo {

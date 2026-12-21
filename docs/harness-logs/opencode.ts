@@ -241,6 +241,7 @@ export type OpencodeMessageError =
  * Structured JSON payload stored in the `message.data` column.
  */
 export interface IOpencodeMessageData {
+  readonly summary?: boolean | Record<string, unknown>;
   /** Role of the speaker: "user" or "assistant". */
   readonly role: "user" | "assistant";
   /** Model ID used for this specific message. */
@@ -317,6 +318,8 @@ export interface IOpencodeToolPartState {
 
 /** Text content part. */
 export interface IOpencodeTextPartData {
+  readonly synthetic?: boolean;
+  readonly ignored?: boolean;
   readonly type: "text";
   readonly text: string;
   readonly time?: {
@@ -586,4 +589,56 @@ export function isOpencodeRetryPart(
   part: OpencodePartData,
 ): part is IOpencodeRetryPartData {
   return part.type === "retry";
+}
+
+// OpenCode 2 keeps the legacy tables during migration. Use session_v2 only
+// together with session_message. The session_part index repeats inline content.
+export interface IOpencodeSessionV2Row {
+  readonly id: string;
+  readonly parent_id: string | null;
+  readonly directory: string;
+  readonly title: string | null;
+  readonly version: string;
+  readonly model: string | null;
+  readonly time_created: number;
+  readonly time_updated: number;
+  readonly time_archived?: number | null;
+}
+
+export interface IOpencodeV2Content {
+  readonly type: string;
+  readonly text?: string;
+  readonly uri?: string;
+  readonly mime?: string;
+  readonly id?: string;
+  readonly name?: string;
+  readonly state?: IOpencodeV2ToolState;
+}
+
+export interface IOpencodeV2ToolState {
+  readonly status?: OpencodeToolExecutionStatus;
+  readonly input?: Record<string, unknown>;
+  readonly content?: readonly IOpencodeV2Content[];
+  readonly error?: string | Record<string, unknown>;
+}
+
+export interface IOpencodeV2MessageData {
+  readonly summary?: string;
+  readonly time?: IOpencodeMessageTiming;
+  readonly model?: IOpencodeSessionModelConfig;
+  readonly text?: string;
+  readonly files?: readonly IOpencodeV2Content[];
+  readonly content?: readonly IOpencodeV2Content[];
+  readonly tokens?: IOpencodeMessageTokenUsage;
+  readonly cost?: number;
+}
+
+export interface IOpencodeSessionMessageRow {
+  readonly id: string;
+  readonly session_id: string;
+  readonly type: string;
+  readonly seq: number;
+  readonly time_created: number;
+  /** JSON-encoded IOpencodeV2MessageData. */
+  readonly data: string;
 }

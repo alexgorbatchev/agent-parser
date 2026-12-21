@@ -35,7 +35,9 @@ export const DEFAULT_PI_SESSION_ROOT = ".pi/agent/sessions";
  * On-disk layout under the sessions directory (`$PI_SESSIONS_DIR`, `$PI_CODING_AGENT_DIR/sessions`,
  * or `~/.pi/agent/sessions`), where `<cwd>` is the encoded working directory:
  *
- * - Session: `<cwd>/<timestamp>_<sessionId>.jsonl`
+ * - Session: `<cwd>/<timestamp>_<sessionId>.jsonl`. The header ID survives renames.
+ *   Direct files under `$PI_CODING_AGENT_SESSION_DIR` are also supported.
+ *   A header's `parentSession` can name a fork parent outside the nested layout.
  * - Fork: `<cwd>/<timestamp>_<parentId>/forks/<timestamp>_<forkId>.jsonl`; a fork replays its parent's
  *   history before its own entries.
  * - Subagent run: `<cwd>/<timestamp>_<parentId>/<runUuid>/run-<n>/session.jsonl`; the file name carries

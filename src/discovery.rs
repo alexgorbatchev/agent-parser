@@ -12,6 +12,8 @@ use std::{
 };
 use walkdir::WalkDir;
 
+#[path = "history_layouts.rs"]
+mod history;
 #[path = "discovery_layouts.rs"]
 mod layouts;
 
@@ -26,15 +28,29 @@ pub enum Harness {
     Codex,
     Opencode,
     Pi,
+    Copilot,
+    Cursor,
+    Dsh,
+    Gemini,
+    Grok,
+    Grokbot,
+    Muse,
 }
 
 impl Harness {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 12] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Pi,
         Self::Opencode,
         Self::Agy,
+        Self::Copilot,
+        Self::Cursor,
+        Self::Dsh,
+        Self::Gemini,
+        Self::Grok,
+        Self::Grokbot,
+        Self::Muse,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -44,6 +60,13 @@ impl Harness {
             Self::Codex => "codex",
             Self::Opencode => "opencode",
             Self::Pi => "pi",
+            Self::Copilot => "copilot",
+            Self::Cursor => "cursor",
+            Self::Dsh => "dsh",
+            Self::Gemini => "gemini",
+            Self::Grok => "grok",
+            Self::Grokbot => "grokbot",
+            Self::Muse => "muse",
         }
     }
 }
@@ -65,7 +88,7 @@ impl FromStr for Harness {
     }
 }
 
-/// A transcript, or an OpenCode session within a shared SQLite database.
+/// A transcript, or a session within a shared SQLite database.
 /// Timestamps are in Unix milliseconds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSource {
@@ -129,6 +152,18 @@ pub fn discover_sessions_until(
     discover(options, |key| std::env::var_os(key), &is_canceled)
 }
 
+/// Discover sessions under an explicit archived home without consulting
+/// environment overrides or falling back to the current user's home.
+pub fn discover_archive(options: &DiscoverOptions, is_canceled: impl Fn() -> bool) -> Discovery {
+    if options.home.as_os_str().is_empty() {
+        return Discovery {
+            errors: vec![Error::Invalid("archive home is required".into())],
+            ..Default::default()
+        };
+    }
+    discover(options, |_| None, &is_canceled)
+}
+
 fn discover(
     options: &DiscoverOptions,
     env: impl Fn(&str) -> Option<OsString>,
@@ -160,6 +195,52 @@ fn discover(
             break;
         }
         match harness {
+            Harness::Cursor => history::cursor(
+                &configured("CURSOR_DATA_DIR")
+                    .unwrap_or_else(|| home.join(".cursor"))
+                    .join("projects"),
+                is_canceled,
+                &mut found,
+            ),
+            Harness::Gemini => history::gemini(
+                &configured("GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini")),
+                is_canceled,
+                &mut found,
+            ),
+            Harness::Copilot => history::copilot(
+                &configured("COPILOT_HOME")
+                    .unwrap_or_else(|| home.join(".copilot"))
+                    .join("session-state"),
+                is_canceled,
+                &mut found,
+            ),
+            Harness::Grok => history::grok(
+                &configured("GROK_HOME")
+                    .unwrap_or_else(|| home.join(".grok"))
+                    .join("sessions"),
+                is_canceled,
+                &mut found,
+            ),
+            Harness::Dsh => history::dsh(
+                &configured("DSH_HOME")
+                    .unwrap_or_else(|| home.join(".dsh"))
+                    .join("sessions"),
+                is_canceled,
+                &mut found,
+            ),
+            Harness::Muse => history::muse(&home.join("agents"), is_canceled, &mut found),
+            Harness::Grokbot => {
+                let db = home.join("sand-data/search-index.db");
+                if db.is_file() {
+                    match crate::grokbot::sessions(&db, is_canceled) {
+                        Ok(rows) => found.sources.extend(
+                            rows.into_iter()
+                                .map(|(id, time)| SessionSource::new(harness, &id, &db, time)),
+                        ),
+                        Err(error) => found.report(&db, error),
+                    }
+                }
+            }
             Harness::ClaudeCode => {
                 for root in
                     unique_dirs([configured("CLAUDE_CONFIG_DIR"), Some(home.join(".claude"))])
@@ -167,6 +248,7 @@ fn discover(
                     let root = root.join("projects");
                     walk(
                         &root,
+                        usize::MAX,
                         &[".jsonl"],
                         is_canceled,
                         &mut found,
@@ -181,6 +263,7 @@ fn discover(
                 for (root, archived) in [(current, false), (root.join("archived_sessions"), true)] {
                     walk(
                         &root,
+                        usize::MAX,
                         &[".jsonl", ".jsonl.zst"],
                         is_canceled,
                         &mut found,
@@ -198,11 +281,26 @@ fn discover(
                 });
                 walk(
                     &path,
+                    5,
                     &[".jsonl"],
                     is_canceled,
                     &mut found,
                     layouts::pi_source,
                 );
+                if let Some(dir) = configured("PI_CODING_AGENT_SESSION_DIR") {
+                    walk(
+                        &dir,
+                        1,
+                        &[".jsonl"],
+                        is_canceled,
+                        &mut found,
+                        |path, parts, modified, found| {
+                            if parts.len() == 1 {
+                                layouts::pi_source(path, parts, modified, found);
+                            }
+                        },
+                    );
+                }
             }
             Harness::Opencode => {
                 let data = configured("XDG_DATA_HOME")
@@ -236,6 +334,7 @@ fn discover(
     found.sources.sort_by(|a, b| {
         (a.harness, &a.path, &a.session_id).cmp(&(b.harness, &b.path, &b.session_id))
     });
+    found.sources.dedup();
     if is_canceled() {
         found.errors.push(Error::Io(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -248,7 +347,10 @@ fn discover(
 /// Open a plain or zstd-compressed transcript with buffered, streaming reads.
 pub fn open_transcript(path: &Path) -> Result<Box<dyn BufRead>, Error> {
     let file = BufReader::new(File::open(path)?);
-    if path.extension().is_some_and(|ext| ext == "zst") {
+    if path
+        .extension()
+        .is_some_and(|ext| ext == "zst" || ext == "zstd")
+    {
         let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
         decoder.window_log_max(28)?;
         Ok(Box::new(BufReader::new(decoder)))
@@ -268,6 +370,7 @@ fn unique_dirs(paths: [Option<PathBuf>; 2]) -> Vec<PathBuf> {
 
 fn walk(
     root: &Path,
+    max_depth: usize,
     suffixes: &[&str],
     is_canceled: &dyn Fn() -> bool,
     found: &mut Discovery,
@@ -282,6 +385,7 @@ fn walk(
         }
     };
     for entry in WalkDir::new(&resolved)
+        .max_depth(max_depth)
         .into_iter()
         .take_while(|_| !is_canceled())
     {
@@ -329,7 +433,7 @@ impl Discovery {
     }
 }
 
-fn bounded_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool, Error> {
+pub(crate) fn bounded_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool, Error> {
     line.clear();
     let size = reader.take(MAX_LINE_BYTES + 1).read_until(b'\n', line)?;
     if size as u64 > MAX_LINE_BYTES {

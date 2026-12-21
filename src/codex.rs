@@ -42,7 +42,16 @@ impl CodexParser {
         if line.iter().all(u8::is_ascii_whitespace) {
             return Ok(vec![]);
         }
-        let raw = record(line)?;
+        let mut raw = record(line)?;
+        if s(&raw, "type") == "session.start" {
+            raw["type"] = "session_meta".into();
+        }
+        if s(&raw, "type") == "response_item"
+            && raw["payload"]["type"].is_null()
+            && matches!(s(&raw["payload"], "role"), "user" | "assistant")
+        {
+            raw["payload"]["type"] = "message".into();
+        }
         let adjacent_images = self.adjacent_user_images.take();
         if matches!((self.history_start_ordinal, raw["ordinal"].as_u64()), (Some(start), Some(at)) if at < start)
         {
@@ -50,6 +59,14 @@ impl CodexParser {
         }
         crate::validation::codex(&raw)?;
         let mut ts = timestamp(&raw["timestamp"]);
+        if s(&raw, "type") == "response_item"
+            && s(&raw["payload"], "type") == "message"
+            && s(&raw["payload"], "role") == "user"
+            && raw["payload"]["ah_cloud_text"] != true
+            && crate::codex_context::strip_context(&mut raw["payload"]["content"])
+        {
+            return Ok(vec![]);
+        }
         let p = &raw["payload"];
         let mut events = vec![];
         let kind = s(&raw, "type");
@@ -64,7 +81,9 @@ impl CodexParser {
             "session_meta" => {
                 if !self.session_meta_seen {
                     self.session_meta_seen = true;
-                    self.history_start_ordinal = p["subagent_history_start_ordinal"].as_u64();
+                    self.history_start_ordinal = p["subagent_history_start_ordinal"]
+                        .as_u64()
+                        .max(p["forked_from_ordinal_exclusive"].as_u64());
                     self.paginated = stateful && s(p, "history_mode") == "paginated";
                 }
                 if !s(p, "timestamp").is_empty() {
@@ -130,9 +149,6 @@ impl CodexParser {
             "response_item" => {
                 let kind = s(p, "type");
                 if kind == "message" && s(p, "role") == "user" {
-                    if crate::codex_context::is_context(&p["content"]) {
-                        return Ok(events);
-                    }
                     if self.paginated {
                         self.adjacent_user_images =
                             Some(crate::images::codex(&p["content"], "input_image"));
@@ -205,7 +221,7 @@ impl CodexParser {
         released.append(&mut events);
         Ok(released)
     }
-    fn release_turn_start(&mut self) -> Vec<ParsedEvent> {
+    pub(crate) fn release_turn_start(&mut self) -> Vec<ParsedEvent> {
         let mut events: Vec<_> = self.pending_turn_start.take().into_iter().collect();
         events.append(&mut self.held_turn_events);
         events

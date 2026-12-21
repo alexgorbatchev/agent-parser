@@ -1,6 +1,6 @@
-`agent-parser` turns Claude Code, Pi, Codex, Antigravity (`agy`), and OpenCode transcripts into typed Rust events for session viewers, observers, and usage analysis.
+`agent-parser` turns Claude Code, Pi, Codex, Antigravity (`agy`), OpenCode, Gemini CLI, Cursor, GitHub Copilot CLI, Grok CLI, DeepSeek Harness, Muse and Grok Bot transcripts into typed Rust events for session viewers, observers, and usage analysis.
 
-The [canonical harness schemas](docs/harness-logs) describe the native formats.
+The [reader inventory](https://github.com/alexgorbatchev/agent-parser/blob/main/docs/session-readers.md) lists native layouts, the pinned Agent History comparison and archive limitations. The [harness schemas](https://github.com/alexgorbatchev/agent-parser/tree/main/docs/harness-logs) describe the recorded fields.
 
 # What It Does
 
@@ -9,7 +9,7 @@ The [canonical harness schemas](docs/harness-logs) describe the native formats.
 - **Headless output**: Normalizes live Claude Code, Codex, and Antigravity streams and retains the latest runner result.
 - **Session discovery**: Finds persisted transcripts and OpenCode sessions, including archives, forks, and subagents.
 - **File changes**: Normalizes write, edit, and delete operations, including recorded Codex file moves and unified diff hunks.
-- **OpenCode snapshots**: Reads sessions, messages, parts, projects, and pending permissions from SQLite, and reconstructs chronological event timelines.
+- **OpenCode snapshots**: Reads sessions, messages, parts, projects, and pending permissions from SQLite, and reconstructs event timelines in native sequence on 2.x and timestamp order on 1.x.
 - **Antigravity metadata**: Reads conversation summaries, parent links, and workspace paths from native SQLite stores and legacy JSON sidecars.
 
 # How It Works
@@ -22,7 +22,7 @@ The [canonical harness schemas](docs/harness-logs) describe the native formats.
 
 - JSONL parsing is synchronous and operates on the bytes supplied by the caller. It reads no files, environment variables, credentials, network services, or model catalogs.
 - Claude Code deduplicates usage by session and request/message identity. Its bounded FIFO remembers up to 200 identities and evicts the oldest 100 at capacity. Text and tool events retain their source semantics. `reset()` clears correlation state.
-- Codex retains the recorded model, context window, active rate-limit reset, and turn state between calls. It pairs the first prompt with the turn start and emits subsequent prompts as `message_absorbed`. Stateful parsing skips inherited records when a subagent supplies its first ordinal.
+- Codex retains the recorded model, context window, active rate-limit reset, and turn state between calls. It pairs the first prompt with the turn start and emits subsequent prompts as `message_absorbed`. Stateful parsing skips inherited records when a subagent or fork supplies its first retained ordinal.
 - Codex emits per-response token counts as `usage` and closes turns with `task_complete` or `turn_aborted`. The stateful parser suppresses repeated cumulative counts, tracks quota refreshes, and pairs paginated history items with their recorded prompts and tool results.
 - `TokenUsage.reasoning` is the part of output spent on reasoning. Computed totals count it once. Claude Code reads this count from `output_tokens_details` when present.
 - Image-bearing messages and tool results can include `EventData.images` with inline data, a URL, or a harness file ID.
@@ -30,11 +30,11 @@ The [canonical harness schemas](docs/harness-logs) describe the native formats.
 - Parsers require mutable access. Use separate instances for independent streams, and synchronize externally when sharing an instance between threads.
 - Skill events identify user and model invocations. Detection uses recorded tool inputs and parses literal shell arguments without executing transcript commands.
 - Session discovery reads harness-specific directories and OpenCode databases. It returns partial results alongside filesystem and decoding errors. Compressed transcripts stream through the same buffered interface as plain files.
-- Event timestamps are milliseconds since the Unix epoch. Missing envelope timestamps fall back to the current time; Claude Code first inherits its last recorded timestamp. Codex lifecycle timestamps recorded as integer seconds are converted to milliseconds.
+- Event timestamps are milliseconds since the Unix epoch. Cursor, Copilot, DeepSeek Harness, Gemini, Grok and Muse use zero when time is unavailable. Other parsers fall back to the current time. Claude Code first inherits its last recorded timestamp. Codex lifecycle timestamps recorded as integer seconds are converted to milliseconds.
 - OpenCode filesystem SQLite databases open read-only with a five-second busy timeout. Snapshot reads use one transaction; callers can interrupt running queries through `interrupt_handle()`. SQLite calls block. `:memory:` creates an isolated in-memory database; `new(connection)` keeps the supplied connection's access policy.
 - Antigravity metadata reads open existing SQLite files read-only with a 100 ms busy timeout. Summary reads use one transaction, support an absent parent-index table, and retain database errors. Workspace reads prefer a nonempty legacy JSON `cwd`, then decode the native trajectory protobuf, limited to 1 MiB. File URIs become platform paths with percent escapes decoded. These helpers read only the paths supplied by the caller; they do not discover sessions or launch the harness.
 - OpenCode token totals include reasoning once. Session totals use the stored OpenCode version. Timelines also use each message's recorded total to detect the accounting format. Session totals outside the signed 64-bit range return a typed SQLite conversion error.
-- Known fields with incorrect JSON types return typed errors. Unknown record types produce no events. Unknown tool parameters remain in `tool_input`.
+- Malformed JSON and invalid validated fields return typed errors. Unknown records generally produce no events. Antigravity preserves unfamiliar model steps with text. Unknown tool parameters remain in `tool_input`.
 - Single-file normalization returns `None` for multi-file unified patches, preserving the original patch in the event's tool input. It does not attribute unrelated hunks to one path.
 
 # Installation
@@ -83,7 +83,28 @@ Output:
 
 `discover_sessions(&DiscoverOptions)` returns `Discovery` with session sources and errors. Supply a home directory and any harness filters. An empty filter includes every supported harness. `discover_sessions_until` also accepts a cancellation callback.
 
-`open_transcript(path)` returns a buffered reader for plain or Zstandard-compressed transcripts. Open SQLite session sources through `OpencodeDb`.
+`discover_archive(&options, is_canceled)` requires an explicit home and ignores local environment overrides. Pass each source to `visit_session_events` to select the correct reader, preserve session state and skip identified inherited history. Return false to stop delivery.
+
+```rust,no_run
+use agent_parser::{DiscoverOptions, discover_archive, visit_session_events};
+
+fn main() -> Result<(), agent_parser::Error> {
+    let options = DiscoverOptions { home: "/archive/home".into(), ..Default::default() };
+    let found = discover_archive(&options, || false);
+    for error in found.errors {
+        eprintln!("{error}");
+    }
+    for source in found.sources {
+        visit_session_events(&source, |event| {
+            println!("{} {} {}", source.harness, event.timestamp, event.event_type);
+            true
+        })?;
+    }
+    Ok(())
+}
+```
+
+`open_transcript(path)` buffers plain and Zstandard transcripts. For individual records use `parse_cursor_line`, `parse_copilot_line`, `parse_grok_line`, `parse_dsh_line` or `parse_muse_line`. These functions take a byte slice. The session visitor handles Grok timing sidecars, Muse fork boundaries, Gemini edits and both SQLite formats.
 
 ### Prompt and path helpers
 
@@ -99,7 +120,7 @@ Output:
 
 `OpencodeDb::open(path)` opens a database. `get_sessions`, `get_session_by_id`, `get_child_sessions`, `get_messages`, `get_parts`, `get_parts_by_message`, `get_projects`, and `get_pending_permissions` return typed rows or `Error`.
 
-`session_snapshot(session_id)` returns `OpencodeSessionSnapshot { session, messages, parts }` from one transaction. `reconstruct_session_events(session_id)` returns its timeline. The free `reconstruct_session_events(&session, &messages, &parts)` accepts an existing snapshot and returns `Vec<ParsedEvent>`.
+`session_snapshot(session_id)` returns `OpencodeSessionSnapshot { session, messages, parts }` from one transaction. `reconstruct_session_events(session_id)` returns its timeline. The free `reconstruct_session_events(&session, &messages, &parts)` accepts an existing snapshot and returns a chronological `Vec<ParsedEvent>`. Use the database method to preserve OpenCode 2 sequence order.
 
 `connection()` borrows the native database connection; `interrupt_handle()` returns a handle usable from another thread. `close(self)` consumes the database and reports close failures.
 
@@ -107,11 +128,11 @@ Output:
 
 ### Antigravity metadata
 
-`read_agy_summaries(path)` returns `HashMap<String, AgyConversationSummary>` keyed by native conversation ID. Entries retain the title, status, parent ID, workspace paths, optional last-modified Unix milliseconds, and native idle/killed flags.
+`read_agy_summaries(path)` returns `HashMap<String, AgyConversationSummary>` keyed by native conversation ID. Entries retain the title, status, parent ID, workspace paths, optional last-modified Unix milliseconds, and native idle, killed and archive flags.
 
 `read_agy_conversation_workspaces(conversations_directory, conversation_id)` returns `Vec<PathBuf>` from the legacy sidecar or trajectory database. The ID must be a single path component. Missing databases are errors and are never created.
 
-The [native Antigravity reference types](docs/harness-logs/antigravity.ts) record transcript, database, protobuf, detached-subagent, and headless-output formats with their upstream provenance. Use `AgyParser` for persisted transcripts and `LiveParser` for headless output.
+The [native Antigravity reference types](https://github.com/alexgorbatchev/agent-parser/blob/main/docs/harness-logs/antigravity.ts) record transcript, database, protobuf, detached-subagent, and headless-output formats with their upstream provenance. Use `AgyParser` for persisted transcripts and `LiveParser` for headless output.
 
 ### Events and errors
 
@@ -121,4 +142,4 @@ The [native Antigravity reference types](docs/harness-logs/antigravity.ts) recor
 
 # License
 
-[MIT](LICENSE), copyright 2026 Alex Gorbatchev.
+[MIT](https://github.com/alexgorbatchev/agent-parser/blob/main/LICENSE), copyright 2026 Alex Gorbatchev.

@@ -1,4 +1,4 @@
-use crate::*;
+use crate::{opencode_v2::Selection, *};
 use rusqlite::{Connection, OpenFlags, Row};
 use std::{path::Path, time::Duration};
 const SESSION_COLUMNS: &str = "id,project_id,parent_id,slug,directory,title,version,agent,model,cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,time_created,time_updated,time_archived,metadata";
@@ -33,9 +33,24 @@ impl OpencodeDb {
     pub fn close(self) -> Result<(), Error> {
         self.connection.close().map_err(|(_, e)| e.into())
     }
+    fn v2(&self) -> Result<bool, Error> {
+        Ok(self.connection.table_exists(None, "session_v2")?
+            && self.connection.table_exists(None, "session_message")?)
+    }
+    fn session_query(&self) -> Result<String, Error> {
+        let table = if self.v2()? { "session_v2" } else { "session" };
+        let columns = crate::sqlite::projection(
+            &self.connection,
+            table,
+            SESSION_COLUMNS,
+            &["id", "directory", "time_created", "time_updated"],
+        )?;
+        Ok(format!("SELECT {columns} FROM {table}"))
+    }
     pub fn get_sessions(&self) -> Result<Vec<OpencodeSession>, Error> {
         let mut stmt = self.connection.prepare(&format!(
-            "SELECT {SESSION_COLUMNS} FROM session ORDER BY time_updated DESC,id ASC"
+            "{} ORDER BY time_updated DESC,id ASC",
+            self.session_query()?
         ))?;
         Ok(stmt
             .query_map([], scan_session)?
@@ -43,18 +58,24 @@ impl OpencodeDb {
     }
     pub fn get_session_by_id(&self, id: &str) -> Result<OpencodeSession, Error> {
         Ok(self.connection.query_row(
-            &format!("SELECT {SESSION_COLUMNS} FROM session WHERE id=?"),
+            &format!("{} WHERE id=?", self.session_query()?),
             [id],
             scan_session,
         )?)
     }
     pub fn get_child_sessions(&self, parent: &str) -> Result<Vec<OpencodeSession>, Error> {
-        let mut stmt=self.connection.prepare(&format!("SELECT {SESSION_COLUMNS} FROM session WHERE parent_id=? ORDER BY time_created ASC,id ASC"))?;
+        let mut stmt = self.connection.prepare(&format!(
+            "{} WHERE parent_id=? ORDER BY time_created ASC,id ASC",
+            self.session_query()?
+        ))?;
         Ok(stmt
             .query_map([parent], scan_session)?
             .collect::<rusqlite::Result<_>>()?)
     }
     pub fn get_messages(&self, session: &str) -> Result<Vec<OpencodeMessage>, Error> {
+        if self.v2()? {
+            return Ok(opencode_v2::rows(&self.connection, Selection::Session(session))?.0);
+        }
         let mut stmt=self.connection.prepare("SELECT id,session_id,time_created,data FROM message WHERE session_id=? ORDER BY time_created ASC,id ASC")?;
         let rows = stmt.query_map([session], |row| {
             Ok((
@@ -76,9 +97,15 @@ impl OpencodeDb {
         .collect()
     }
     pub fn get_parts(&self, session: &str) -> Result<Vec<OpencodePart>, Error> {
+        if self.v2()? {
+            return Ok(opencode_v2::rows(&self.connection, Selection::Session(session))?.1);
+        }
         self.parts("session_id", session)
     }
     pub fn get_parts_by_message(&self, message: &str) -> Result<Vec<OpencodePart>, Error> {
+        if self.v2()? {
+            return Ok(opencode_v2::rows(&self.connection, Selection::Message(message))?.1);
+        }
         self.parts("message_id", message)
     }
     fn parts(&self, column: &str, id: &str) -> Result<Vec<OpencodePart>, Error> {
@@ -147,22 +174,33 @@ impl OpencodeDb {
         .collect()
     }
     pub fn reconstruct_session_events(&self, session: &str) -> Result<Vec<ParsedEvent>, Error> {
-        let snapshot = self.session_snapshot(session)?;
-        Ok(reconstruct_session_events(
+        let (snapshot, v2) = self.snapshot(session)?;
+        Ok(opencode_events::timeline(
             &snapshot.session,
             &snapshot.messages,
             &snapshot.parts,
+            !v2,
         ))
     }
     pub fn session_snapshot(&self, session: &str) -> Result<OpencodeSessionSnapshot, Error> {
+        Ok(self.snapshot(session)?.0)
+    }
+    fn snapshot(&self, session: &str) -> Result<(OpencodeSessionSnapshot, bool), Error> {
         let tx = self.connection.unchecked_transaction()?;
+        let v2 = self.v2()?;
+        let row = self.get_session_by_id(session)?;
+        let (messages, parts) = if v2 {
+            opencode_v2::rows(&tx, Selection::Session(session))?
+        } else {
+            (self.get_messages(session)?, self.get_parts(session)?)
+        };
         let snapshot = OpencodeSessionSnapshot {
-            session: self.get_session_by_id(session)?,
-            messages: self.get_messages(session)?,
-            parts: self.get_parts(session)?,
+            session: row,
+            messages,
+            parts,
         };
         tx.commit()?;
-        Ok(snapshot)
+        Ok((snapshot, v2))
     }
 }
 fn scan_session(r: &Row<'_>) -> rusqlite::Result<OpencodeSession> {
@@ -201,7 +239,7 @@ fn scan_session(r: &Row<'_>) -> rusqlite::Result<OpencodeSession> {
     Ok(OpencodeSession {
         id: r.get(0)?,
         project_id: r.get(1)?,
-        is_subagent: parent_id.is_some(),
+        is_subagent: parent_id.as_ref().is_some_and(|id| !id.is_empty()),
         parent_id,
         slug: r.get(3)?,
         directory: r.get(4)?,
@@ -221,7 +259,7 @@ fn scan_session(r: &Row<'_>) -> rusqlite::Result<OpencodeSession> {
         time_created: r.get(15)?,
         time_updated: r.get(16)?,
         time_archived: archived,
-        is_archived: archived.is_some(),
+        is_archived: archived.is_some_and(|at| at != 0),
         metadata: metadata.and_then(|s| serde_json::from_str(&s).ok()),
     })
 }

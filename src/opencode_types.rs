@@ -58,6 +58,10 @@ pub struct OpencodeMessagePath {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpencodeMessageData {
+    /// A boolean marks a 1.x compaction message. A 2.x compaction carries
+    /// the summary text here. User diff summaries are objects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<Value>,
     pub role: String,
     #[serde(rename = "modelID", skip_serializing_if = "String::is_empty")]
     pub model_id: String,
@@ -107,6 +111,12 @@ pub struct OpencodeToolPartState {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpencodePartData {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::Image>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub synthetic: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ignored: bool,
     #[serde(rename = "type")]
     pub part_type: String,
     #[serde(skip_serializing_if = "String::is_empty")]

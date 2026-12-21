@@ -18,6 +18,7 @@ pub struct AgyConversationSummary {
     pub last_modified: Option<i64>,
     pub not_fully_idle: bool,
     pub killed: bool,
+    pub archived: bool,
 }
 
 /// Read a consistent snapshot of `conversation_summaries.db` without creating or
@@ -30,7 +31,14 @@ pub fn read_agy_summaries(
     let transaction = connection.transaction()?;
     let mut entries = HashMap::new();
     {
-        let mut statement = transaction.prepare("SELECT conversation_id, title, workspace_uris, status, parent_conversation_id, last_modified_time, not_fully_idle, killed FROM conversation_summaries")?;
+        let fields = crate::sqlite::projection(
+            &transaction,
+            "conversation_summaries",
+            "conversation_id,title,workspace_uris,status,parent_conversation_id,last_modified_time,not_fully_idle,killed",
+            &["conversation_id"],
+        )?;
+        let mut statement =
+            transaction.prepare(&format!("SELECT {fields} FROM conversation_summaries"))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let id: String = row.get::<_, Option<String>>(0)?.unwrap_or_default();
@@ -50,12 +58,12 @@ pub fn read_agy_summaries(
                 last_modified: sqlite_time(&time),
                 not_fully_idle: sqlite_bool(row.get_ref(6)?),
                 killed: sqlite_bool(row.get_ref(7)?),
+                archived: false,
             };
             entries.insert(id, entry);
         }
     }
-    let has_parents: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_parents')", [], |row| row.get(0))?;
-    if has_parents {
+    if transaction.table_exists(None, "conversation_parents")? {
         let mut statement =
             transaction.prepare("SELECT conversation_id, parent_id FROM conversation_parents")?;
         let mut rows = statement.query([])?;
@@ -74,6 +82,25 @@ pub fn read_agy_summaries(
             if entry.parent_conversation_id.is_empty() {
                 entry.parent_conversation_id = parent;
             }
+        }
+    }
+    if transaction.query_row(
+        "SELECT count(*)=2 FROM pragma_table_info('conversations_fts') WHERE name IN ('conversation_id','archived')",
+        [], |row| row.get::<_,bool>(0),
+    )? {
+        let mut stmt = transaction.prepare(
+            "SELECT DISTINCT conversation_id FROM conversations_fts
+             WHERE CAST(archived AS INTEGER)!=0 OR lower(CAST(archived AS TEXT))='true'",
+        )?;
+        for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
+            let id = row?;
+            entries
+                .entry(id.clone())
+                .or_insert_with(|| AgyConversationSummary {
+                    conversation_id: id,
+                    ..Default::default()
+                })
+                .archived = true;
         }
     }
     transaction.commit()?;
@@ -153,7 +180,7 @@ struct Workspace {
     uri: String,
 }
 
-fn workspace_paths(uris: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
+pub(crate) fn workspace_paths(uris: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for uri in uris {
         let uri = uri.trim();

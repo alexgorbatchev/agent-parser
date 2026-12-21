@@ -24,7 +24,7 @@ impl AgyParser {
         *self = Self::default();
     }
 
-    /// Parse one record. Blank lines and unknown record types emit no events.
+    /// Unknown model steps with text retain their native record. Blank lines emit nothing.
     /// Malformed JSON or invalid known fields return an error without changing state.
     pub fn parse_line(&mut self, line: &[u8]) -> Result<Vec<ParsedEvent>, Error> {
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -34,7 +34,18 @@ impl AgyParser {
         crate::validation::agy(&raw)?;
         let ts = timestamp(&raw["created_at"]);
         let events = match s(&raw, "type") {
-            "USER_INPUT" => {
+            "USER_INPUT" if matches!(s(&raw, "source"), "" | "USER_EXPLICIT") => {
+                let content = s(&raw, "content");
+                let prompt = if s(&raw, "source") == "USER_EXPLICIT"
+                    || (content.contains("<USER_REQUEST>") && content.contains("</USER_REQUEST>"))
+                {
+                    crate::history::tagged(content, "<USER_REQUEST>", "</USER_REQUEST>")
+                } else {
+                    content
+                };
+                if prompt.is_empty() && s(&raw, "source") == "USER_EXPLICIT" {
+                    return Ok(vec![]);
+                }
                 self.pending.clear();
                 self.in_turn = true;
                 vec![event(
@@ -44,14 +55,21 @@ impl AgyParser {
                     "",
                     EventData {
                         role: Some("user".into()),
-                        content: Some(s(&raw, "content").into()),
-                        last_prompt: Some(s(&raw, "content").into()),
+                        content: Some(content.into()),
+                        last_prompt: Some(prompt.into()),
                         ..Default::default()
                     },
                 )]
             }
             "PLANNER_RESPONSE" => self.planner(&raw, ts)?,
-            "GENERIC" => {
+            "GENERIC"
+            | "VIEW_FILE"
+            | "RUN_COMMAND"
+            | "LIST_DIRECTORY"
+            | "GREP_SEARCH"
+            | "WRITE_TO_FILE"
+            | "REPLACE_FILE_CONTENT"
+            | "MULTI_REPLACE_FILE_CONTENT" => {
                 let (id, name) = self
                     .pending
                     .pop_front()
@@ -85,6 +103,17 @@ impl AgyParser {
                 EventData {
                     content: opt(s(&raw, "error")),
                     is_error: Some(true),
+                    ..Default::default()
+                },
+            )],
+            _ if s(&raw, "source") == "MODEL" && !s(&raw, "content").is_empty() => vec![event(
+                "model_step",
+                ts,
+                "",
+                "",
+                EventData {
+                    content: opt(s(&raw, "content")),
+                    native: Some(raw),
                     ..Default::default()
                 },
             )],

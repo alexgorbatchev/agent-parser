@@ -1,0 +1,33 @@
+# Persisted session readers
+
+Compared with the twelve [Agent History built-ins at df6755db7e5a5395f7f2c389dbfcacf43ecde40b](https://github.com/nihen/ah/tree/df6755db7e5a5395f7f2c389dbfcacf43ecde40b/src/agents). The reference includes [public transcript fixtures](https://github.com/nihen/ah/tree/df6755db7e5a5395f7f2c389dbfcacf43ecde40b/tests/fixtures) and per-reader tests with SQL schemas and event examples. The [archive tests](../tests/history.rs) build synthetic home trees, compressed streams and databases from these shapes. No installed harness or personal transcript is needed.
+
+Paths below are relative to the home passed to `discover_archive`. Identity includes the harness and session ID. Keep the path too when reading multiple archives. A single database or project log can contain several sessions.
+
+| Harness | Location | Discovery and event behavior |
+| --- | --- | --- |
+| Claude Code | `.claude/projects/<project>/` | Read early working directory and branch metadata, legacy agent files, nested and workflow subagents. Resolve copied history using the spawning call and sidecar. A context reference carries a parent link without a copied prefix. Preserve message and request usage correlation. |
+| Codex | `.codex/{sessions,archived_sessions}/` | Read flat or partitioned JSONL and Zstandard rollouts. Prefer a nonempty plain file over its compressed twin. Prefer the header ID over a filename. Read thread-spawn and fork parents, skip ordinals below explicit history boundaries, and flush pending turn starts at EOF. Accept older role-only responses. |
+| Pi | `.pi/agent/sessions/` | Use the session header even on renamed files. Recognize flat, project, fork and nested run layouts. Preserve custom messages and shell commands with their results. |
+| OpenCode | `.local/share/opencode/opencode*.db` | Use the 2.x session and message tables only when both exist. Read inline content by sequence, without joining duplicate indexed parts. Older stores use chronological message and part rows. Ignore injected text and label compaction summaries separately. |
+| Antigravity | `.gemini/antigravity-cli/brain/<id>/.system_generated/logs/` | Prefer the full transcript unless it is missing or empty. Combine the summary database, archive flags, parent index, detached child files and workspace sidecars. Latest workspace mappings take precedence. Preserve raw requests alongside cleaned prompts, typed tool results and unknown model steps with text. |
+| Gemini CLI | `.gemini/tmp/<project>/{chats,logs.json}` | Read legacy JSON, JSONL and child chats. Apply checkpoints, replacements and inclusive rewinds. Prefer a JSONL sibling with a session ID and project hash. Split project logs by session and suppress IDs already represented in chats. Keep thought, answer, tool and usage records separate. |
+| Cursor | `.cursor/projects/<project>/agent-transcripts/` | Read flat and per-chat files plus child transcripts under `subagents`. Unwrap user queries and retain text, images, question IDs and tool blocks. |
+| GitHub Copilot CLI | `.copilot/session-state/<id>/` | Pair workspace YAML with events, retaining metadata-only sessions. Use original user content and actual tool execution events. Empty assistant placeholders produce no reply. |
+| Grok CLI | `.grok/sessions/<encoded-cwd>/<id>/` | Read chat history and summary metadata. Match prompt times to the first chunk of each update run by prompt number. Use position only for unnumbered updates with matching counts. Preserve model, tool inputs and outputs. |
+| DeepSeek Harness | `.dsh/sessions/<project>/<id>/` | Select the highest valid log generation, plain or Zstandard. Look for user prompts and question replies within the first 16 MiB decoded. Read committed messages and tool results, excluding runtime context, attempts and duplicate tool dispatch records. |
+| Muse | `agents/agent-<id>/sessions/` | Use session headers and runtime markers to distinguish chats, side chats and background runs. Omit copied history before a side-chat notice and synthetic onboarding prompts. Preserve commentary, reasoning, image references, calls, outputs and compactions. |
+| Grok Bot | `sand-data/search-index.db` | Stream one conversation per agent from valid message rows. Use sequence, then timestamp and row ID. Rows without sequence come last. Only locally indexed text is available. |
+
+## Reading large archives
+
+`discover_archive` requires a home directory and ignores environment overrides. It expects a trusted directory tree with native relative paths. It is not a filesystem sandbox. `discover_sessions` also supports the configured local harness locations. Discovery reports independent failures alongside usable sources.
+
+`visit_session_events` accepts a source and a callback. Returning false stops delivery. JSONL readers cap individual decoded lines at 256 MiB. Zstandard decoding supports concatenated frames. Grok reads prompt timing metadata first. Muse scans for a side-chat notice during discovery. Gemini JSONL indexes the final message order using IDs and offsets, then rereads the surviving records. Its memory use scales with message count and the largest record. Legacy Gemini JSON and shared project logs load a document at a time. OpenCode materializes one consistent session snapshot. Grok Bot reads a row at a time. Consumers can receive events before an error, so retrying requires handling the already delivered prefix.
+
+## Limits
+
+- Scope covers local discovery and parsing. Agent History's running-process detection, resume commands, cloud helpers, search index, model catalog and UI metadata enrichment are outside this interface. The existing live parsers remain limited to Claude Code, Codex and Antigravity.
+- Parentage and replay boundaries are separate. When only a parent is recorded, the visitor keeps the records. Claude and Pi timestamp filtering assumes a copied prefix. Muse classifies background runs from markers and may lack a parent ID. No reader fetches a missing parent or reconstructs omitted pages.
+- The parser leaves the working directory empty when resolving it would require guessing paths on the current machine, including lossy Cursor directory names and unmapped Gemini project hashes. It never opens media paths or runs transcript commands.
+- The reference's search filters can omit Markdown headings or markup. The native parsers preserve recorded content, including Codex headings, and filter recognized context. Malformed transcript records return errors. Results on synthetic fixtures establish format coverage, not completeness for every harness version or damaged archive.

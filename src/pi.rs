@@ -48,6 +48,19 @@ pub fn parse_pi_line(line: &[u8], fallback_cwd: &str) -> Result<Vec<ParsedEvent>
                 )
             }
         }
+        "custom_message" => {
+            let body = crate::history::text(&raw["content"]);
+            if !body.is_empty() {
+                emit(
+                    "custom_message",
+                    EventData {
+                        content: Some(body),
+                        native: Some(raw.clone()),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
         "message" => {
             let msg = &raw["message"];
             match s(msg, "role") {
@@ -93,6 +106,32 @@ pub fn parse_pi_line(line: &[u8], fallback_cwd: &str) -> Result<Vec<ParsedEvent>
                         ..Default::default()
                     },
                 ),
+                "bashExecution" => {
+                    let id = opt(s(&raw, "id"));
+                    emit(
+                        "tool_call",
+                        EventData {
+                            tool_name: Some("bash".into()),
+                            tool_call_id: id.clone(),
+                            tool_input: serde_json::json!({"command":msg["command"]})
+                                .as_object()
+                                .cloned(),
+                            ..Default::default()
+                        },
+                    );
+                    let exit = msg["exitCode"].as_i64();
+                    emit(
+                        "tool_result",
+                        EventData {
+                            tool_name: Some("bash".into()),
+                            tool_call_id: id,
+                            tool_output: opt(s(msg, "output")),
+                            exit_code: exit,
+                            is_error: exit.map(|code| code != 0),
+                            ..Default::default()
+                        },
+                    );
+                }
                 "assistant" => {
                     let model = opt(s(msg, "model"));
                     let mut texts = vec![];

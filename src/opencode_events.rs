@@ -8,6 +8,14 @@ pub fn reconstruct_session_events(
     messages: &[OpencodeMessage],
     parts: &[OpencodePart],
 ) -> Vec<ParsedEvent> {
+    timeline(session, messages, parts, true)
+}
+pub(crate) fn timeline(
+    session: &OpencodeSession,
+    messages: &[OpencodeMessage],
+    parts: &[OpencodePart],
+    chronological: bool,
+) -> Vec<ParsedEvent> {
     let mut events = vec![event(
         "run_started",
         session.time_created,
@@ -20,7 +28,10 @@ pub fn reconstruct_session_events(
         },
     )];
     let mut parts_by_message: HashMap<&str, Vec<&OpencodePart>> = HashMap::new();
-    for p in parts {
+    for p in parts
+        .iter()
+        .filter(|p| !p.data.ignored && !p.data.synthetic)
+    {
         parts_by_message.entry(&p.message_id).or_default().push(p)
     }
     for msg in messages {
@@ -47,7 +58,11 @@ pub fn reconstruct_session_events(
                 .map(|p| p.data.text.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            if !text.is_empty() {
+            let images: Vec<_> = msg_parts
+                .iter()
+                .flat_map(|p| p.data.images.clone())
+                .collect();
+            if !text.is_empty() || !images.is_empty() {
                 events.push(event(
                     "turn_start",
                     msg.time_created,
@@ -57,11 +72,26 @@ pub fn reconstruct_session_events(
                         role: Some("user".into()),
                         content: Some(text.clone()),
                         last_prompt: Some(text),
+                        images,
                         ..Default::default()
                     },
                 ))
             }
             continue;
+        }
+        if msg.data.role == "compaction"
+            && let Some(Value::String(summary)) = &msg.data.summary
+        {
+            events.push(event(
+                "compaction",
+                msg.time_created,
+                cwd,
+                "",
+                EventData {
+                    content: opt(summary),
+                    ..Default::default()
+                },
+            ));
         }
         if msg.data.role != "assistant" {
             continue;
@@ -76,7 +106,9 @@ pub fn reconstruct_session_events(
                 "reasoning" | "text" => {
                     if !p.text.is_empty() {
                         events.push(event(
-                            if p.part_type == "reasoning" {
+                            if msg.data.summary.as_ref() == Some(&Value::Bool(true)) {
+                                "compaction"
+                            } else if p.part_type == "reasoning" {
                                 "thinking"
                             } else {
                                 "agent_message"
@@ -149,6 +181,7 @@ pub fn reconstruct_session_events(
                                     role: Some("toolResult".into()),
                                     tool_call_id: Some(p.call_id.clone()),
                                     tool_output: Some(output.clone()),
+                                    images: p.images.clone(),
                                     is_error: Some(state.status == "error"),
                                     ..Default::default()
                                 },
@@ -306,7 +339,9 @@ pub fn reconstruct_session_events(
             ))
         }
     }
-    events.sort_by_key(|e| e.timestamp);
+    if chronological {
+        events.sort_by_key(|e| e.timestamp);
+    }
     events
 }
 #[derive(Default)]

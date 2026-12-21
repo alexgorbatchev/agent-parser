@@ -1,13 +1,17 @@
 use super::{
     Discovery, Harness, SessionSource, activity_time, bounded_line, modified_at, pi_header,
 };
-use crate::{Error, OpencodeDb, common::s, parse_codex_rollout_path, read_agy_summaries};
+use crate::{
+    Error, OpencodeDb,
+    common::{first, s},
+    parse_codex_rollout_path, read_agy_summaries,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, BufReader},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -27,6 +31,29 @@ pub(super) fn claude_source(path: &Path, parts: &[&str], modified_at: i64, found
             }
         }
         _ => return,
+    }
+    if let Ok(file) = File::open(path) {
+        for line in BufReader::new(file.take(32 << 10))
+            .lines()
+            .take(50)
+            .map_while(Result::ok)
+        {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if source.subagent && source.parent_session_id.is_empty() {
+                source.parent_session_id = s(&v, "sessionId").into();
+            }
+            if s(&v, "type") == "fork-context-ref" {
+                source.is_fork = true;
+                source.parent_session_id = s(&v, "parentSessionId").into();
+            }
+            if !s(&v, "cwd").is_empty() {
+                source.cwd = s(&v, "cwd").into();
+                source.git_branch = s(&v, "gitBranch").into();
+                break;
+            }
+        }
     }
     found.sources.push(source);
 }
@@ -110,20 +137,60 @@ pub(super) fn codex_source(
     found: &mut Discovery,
     archived: bool,
 ) {
-    let Some(name) = parts.last().filter(|name| name.starts_with("rollout-")) else {
+    let compressed = path.extension().is_some_and(|e| e == "zst");
+    if compressed
+        && path
+            .with_extension("")
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+    {
         return;
-    };
-    let name = name.strip_suffix(".zst").unwrap_or(name);
-    if let Ok(rollout) = parse_codex_rollout_path(name) {
-        let mut source = SessionSource::new(Harness::Codex, &rollout.session_id, path, modified_at);
-        source.archived = archived;
-        found.sources.push(source);
     }
+    let fallback = parts
+        .last()
+        .and_then(|name| parse_codex_rollout_path(name).ok());
+    let mut source = SessionSource::new(Harness::Codex, "", path, modified_at);
+    source.archived = archived;
+    let read = || -> Result<Option<Value>, Error> {
+        let mut reader = super::open_transcript(path)?;
+        let mut line = Vec::new();
+        if !bounded_line(&mut reader, &mut line)? {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_slice(&line)?))
+    };
+    match read() {
+        Ok(Some(v)) if matches!(s(&v, "type"), "session_meta" | "session.start") => {
+            let p = &v["payload"];
+            source.session_id = first(p, &["id", "session_id"]).into();
+            source.cwd = s(p, "cwd").into();
+            source.git_branch = s(&p["git"], "branch").into();
+            let child = &p["source"]["subagent"];
+            let parent = s(&child["thread_spawn"], "parent_thread_id");
+            let fork = s(p, "forked_from_id");
+            source.is_fork = !fork.is_empty();
+            source.subagent = !child.is_null() || !s(p, "parent_thread_id").is_empty();
+            source.parent_session_id = if !parent.is_empty() {
+                parent
+            } else {
+                first(p, &["parent_thread_id", "forked_from_id"])
+            }
+            .into();
+        }
+        Ok(None) if !compressed && path.with_extension("jsonl.zst").is_file() => return,
+        Err(e) => found.report(path, e),
+        _ => {}
+    }
+    if source.session_id.is_empty() {
+        let Some(rollout) = fallback else { return };
+        source.session_id = rollout.session_id;
+    }
+    found.sources.push(source);
 }
 
 pub(super) fn pi_source(path: &Path, parts: &[&str], modified_at: i64, found: &mut Discovery) {
     let (parent, name, fork, subagent) = match parts {
-        [_, name] => (None, Some(*name), false, false),
+        [name] | [_, name] => (None, Some(*name), false, false),
         [_, parent, "forks", name] => (Some(*parent), Some(*name), true, false),
         [_, parent, _, run, "session.jsonl"] if run.starts_with("run-") => {
             (Some(*parent), None, false, true)
@@ -140,28 +207,36 @@ pub(super) fn pi_source(path: &Path, parts: &[&str], modified_at: i64, found: &m
         source.parent_session_id = parent.into();
     }
     if let Some(name) = name {
-        let Some(id) = pi_name_id(name) else { return };
-        source.session_id = id.into();
+        source.session_id = pi_name_id(name).unwrap_or_default().into();
     }
-    if subagent || fork {
-        let header = match pi_header(path) {
-            Ok(header) => header,
-            Err(error) => {
-                found.report(path, error);
-                if fork {
-                    found.sources.push(source);
-                }
-                return;
-            }
-        };
-        source.cwd = s(&header, "cwd").into();
-        if subagent {
+    match pi_header(path) {
+        Ok(header) => {
             source.session_id = s(&header, "id").into();
-        } else {
-            match activity_time(&header["timestamp"]) {
-                Ok(Some(at)) => source.forked_at = Some(at),
-                Ok(None) => found.report(path, "Pi fork has no session header timestamp"),
-                Err(error) => found.report(path, error),
+            source.cwd = s(&header, "cwd").into();
+            let parent = s(&header, "parentSession");
+            if !parent.is_empty() && !subagent {
+                source.is_fork = true;
+                if source.parent_session_id.is_empty() {
+                    let name = parent.rsplit(['/', '\\']).next().unwrap_or_default();
+                    source.parent_session_id = pi_name_id(name)
+                        .unwrap_or_else(|| name.strip_suffix(".jsonl").unwrap_or(name))
+                        .into();
+                }
+            }
+            if source.is_fork {
+                match activity_time(&header["timestamp"]) {
+                    Ok(Some(at)) => source.forked_at = Some(at),
+                    Ok(None) => found.report(path, "Pi fork has no session header timestamp"),
+                    Err(error) => found.report(path, error),
+                }
+            }
+        }
+        Err(e) => {
+            if fork || subagent || path.metadata().is_ok_and(|m| m.len() > 0) {
+                found.report(path, e);
+            }
+            if source.session_id.is_empty() {
+                return;
             }
         }
     }
@@ -197,8 +272,7 @@ pub(super) fn opencode_paths(
             path.file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| {
-                    name == "opencode.db"
-                        || (name.starts_with("opencode-") && name.ends_with(".db"))
+                    name == "opencode.db" || (name.starts_with("opencode") && name.ends_with(".db"))
                 })
                 && path.is_file()
         })
@@ -213,6 +287,7 @@ pub(super) fn opencode_sources(path: &Path, found: &mut Discovery) {
             source.parent_session_id = session.parent_id.unwrap_or_default();
             source.cwd = session.directory.into();
             source.subagent = session.is_subagent;
+            source.archived = session.is_archived;
             source
         })),
         Err(error) => found.report(path, error),
@@ -229,16 +304,26 @@ pub(super) fn agy_sources(root: &Path, is_canceled: &dyn Fn() -> bool, found: &m
         }
     };
     let conversations = entries(&resolved, found);
-    let mut parents = resolved
-        .parent()
-        .and_then(|parent| read_agy_summaries(parent.join("conversation_summaries.db")).ok())
+    let base = resolved.parent().unwrap_or(&resolved);
+    let db = base.join("conversation_summaries.db");
+    let summaries = if db.is_file() {
+        read_agy_summaries(&db).unwrap_or_else(|e| {
+            found.report(&db, e);
+            HashMap::new()
+        })
+    } else {
+        HashMap::new()
+    };
+    let mut parents = HashMap::<String, String>::new();
+    let metadata =
+        super::history::optional_json(&base.join("cache/conversation_metadata.json"), found);
+    let last = super::history::optional_json(&base.join("cache/last_conversations.json"), found);
+    let recent: HashMap<_, _> = last
+        .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|(id, summary)| {
-            (!summary.parent_conversation_id.is_empty())
-                .then_some((id, summary.parent_conversation_id))
-        })
-        .collect::<HashMap<_, _>>();
+        .filter_map(|(cwd, id)| Some((id.as_str()?, cwd)))
+        .collect();
     for entry in conversations
         .iter()
         .take_while(|_| !is_canceled())
@@ -269,20 +354,51 @@ pub(super) fn agy_sources(root: &Path, is_canceled: &dyn Fn() -> bool, found: &m
         let id = entry.file_name();
         let Some(id) = id.to_str() else { continue };
         let logs = root.join(id).join(".system_generated/logs");
+        // Prefer the full log among equally usable copies. An empty full
+        // log is sometimes created before the transcript is written.
         let Some((path, meta)) = ["transcript_full.jsonl", "transcript.jsonl"]
             .into_iter()
-            .find_map(|name| {
+            .filter_map(|name| {
                 let path = logs.join(name);
                 fs::metadata(&path)
                     .ok()
                     .filter(|meta| meta.is_file())
                     .map(|meta| (path, meta))
             })
+            .min_by_key(|(_, meta)| meta.len() == 0)
         else {
             continue;
         };
         let mut source = SessionSource::new(Harness::Agy, id, &path, modified_at(&meta));
-        if let Some(parent) = parents.get(id) {
+        let summary = summaries.get(id);
+        source.archived = summary.is_some_and(|v| v.archived);
+        let cached = crate::agy_metadata::workspace_paths(
+            metadata["conversations"][id]["summary"]["WorkspaceURIs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned)),
+        );
+        source.cwd = recent
+            .get(id)
+            .map(PathBuf::from)
+            .or_else(|| summary.and_then(|v| workspace(&v.workspace_paths)))
+            .or_else(|| workspace(&cached))
+            .unwrap_or_default();
+        if source.cwd.as_os_str().is_empty() {
+            let dir = base.join("conversations");
+            if dir.join(format!("{id}.meta")).is_file() || dir.join(format!("{id}.db")).is_file() {
+                match crate::read_agy_conversation_workspaces(&dir, id) {
+                    Ok(paths) => source.cwd = workspace(&paths).unwrap_or_default(),
+                    Err(e) => found.report(&dir, e),
+                }
+            }
+        }
+        if let Some(parent) = summary
+            .map(|v| &v.parent_conversation_id)
+            .filter(|id| !id.is_empty())
+            .or_else(|| parents.get(id))
+        {
             source.parent_session_id = parent.clone();
             source.subagent = true;
         }
@@ -312,4 +428,12 @@ fn entries(path: &Path, found: &mut Discovery) -> Vec<fs::DirEntry> {
             vec![]
         }
     }
+}
+
+fn workspace(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths
+        .iter()
+        .find(|path| path.as_path() != Path::new("/tmp"))
+        .or_else(|| paths.first())
+        .cloned()
 }

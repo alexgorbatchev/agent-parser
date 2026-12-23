@@ -3,12 +3,13 @@
 use crate::{
     Discovery, Error, EventData, Harness, ParsedEvent, SessionSource, TokenUsage,
     common::{event, opt, record, s},
+    discovery::root_identity,
     history::Events,
     sqlite::open_read_only,
 };
 use rusqlite::{Connection, OptionalExtension, Row};
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 #[path = "t3_items.rs"]
 mod items;
@@ -18,6 +19,7 @@ const ITEMS: &str = "orchestration_v2_projection_turn_items";
 const MESSAGES: &str = "orchestration_v2_projection_messages";
 const LEGACY: &str = "projection_threads";
 const OLD_MESSAGES: &str = "projection_thread_messages";
+pub(crate) const PROFILES: [&str; 2] = ["userdata", "dev"];
 
 fn payload(row: &Row<'_>, column: usize) -> Result<Value, Error> {
     let bytes = row
@@ -33,8 +35,14 @@ fn time(raw: &str) -> Result<i64, Error> {
         .map_err(|_| Error::Invalid("invalid T3 timestamp".into()))
 }
 
-pub(crate) fn discover(base: &Path, canceled: &dyn Fn() -> bool, found: &mut Discovery) {
-    for dir in ["userdata", "dev"] {
+pub(crate) fn discover(
+    base: &Path,
+    allowed: impl Fn(&Path, &mut Discovery) -> bool,
+    canceled: &dyn Fn() -> bool,
+    found: &mut Discovery,
+) {
+    let mut loaded = HashSet::new();
+    for dir in PROFILES {
         // T3 snapshots the legacy database into statev2 and leaves the original
         // behind for rollback. Do not rediscover stale or deleted threads there.
         for file in ["statev2.sqlite", "state.sqlite"] {
@@ -42,10 +50,17 @@ pub(crate) fn discover(base: &Path, canceled: &dyn Fn() -> bool, found: &mut Dis
                 return;
             }
             let path = base.join(dir).join(file);
-            if path.is_file() {
+            if allowed(&path, found) && path.is_file() {
+                let identity = root_identity(&path);
+                if loaded.contains(&identity) {
+                    break;
+                }
                 let start = found.sources.len();
                 match sessions(&path, canceled, found) {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        loaded.insert(identity);
+                        break;
+                    }
                     Err(e) => {
                         found.sources.truncate(start);
                         found.report(&path, e);

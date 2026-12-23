@@ -31,6 +31,11 @@ export const CURRENT_SESSION_VERSION = 3;
  */
 export const DEFAULT_PI_SESSION_ROOT = ".pi/agent/sessions";
 
+/** Agent settings used when a T3 instance has no explicit terminal session directory. */
+export interface IPiAgentSettings {
+  readonly sessionDir?: string;
+}
+
 /**
  * On-disk layout under the sessions directory (`$PI_SESSIONS_DIR`, `$PI_CODING_AGENT_DIR/sessions`,
  * or `~/.pi/agent/sessions`), where `<cwd>` is the encoded working directory:

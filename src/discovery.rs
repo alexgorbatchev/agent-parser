@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashSet,
-    ffi::OsString,
     fmt,
     fs::{self, File, Metadata},
     io::{self, BufRead, BufReader, Read},
@@ -18,13 +17,15 @@ mod custom;
 mod history;
 #[path = "discovery_layouts.rs"]
 mod layouts;
+#[path = "t3_providers.rs"]
+mod t3_providers;
 
 pub use custom::{SessionReader, discover_custom};
 
 const MAX_LINE_BYTES: u64 = 256 << 20;
 
 /// A harness whose stored sessions this crate can discover.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Harness {
     Agy,
@@ -174,26 +175,73 @@ pub fn discover_sessions_until(
     options: &DiscoverOptions,
     is_canceled: impl Fn() -> bool,
 ) -> Discovery {
-    discover(options, |key| std::env::var_os(key), &is_canceled)
+    discover(options, None, &is_canceled)
 }
 
 /// Discover sessions under an explicit archived home without consulting
 /// environment overrides or falling back to the current user's home.
 pub fn discover_archive(options: &DiscoverOptions, is_canceled: impl Fn() -> bool) -> Discovery {
-    if options.home.as_os_str().is_empty() {
+    discover(options, Some(&options.home), &is_canceled)
+}
+
+/// As [discover_archive], mapping absolute provider paths recorded under the
+/// original home into the copied home in [DiscoverOptions]. The original
+/// directory need not exist and is never used as a search location.
+pub fn discover_archive_from(
+    options: &DiscoverOptions,
+    original_home: &Path,
+    is_canceled: impl Fn() -> bool,
+) -> Discovery {
+    if !original_home.is_absolute() {
+        return Discovery {
+            errors: vec![Error::Invalid(
+                "original archive home must be absolute".into(),
+            )],
+            ..Default::default()
+        };
+    }
+    discover(options, Some(original_home), &is_canceled)
+}
+
+struct SearchPaths<'a> {
+    home: &'a Path,
+    archive_from: Option<&'a Path>,
+    archive_root: Option<PathBuf>,
+}
+
+impl SearchPaths<'_> {
+    // Check the final directory or database. Even a default location inside
+    // a copied home can be a link to the machine from which it was copied.
+    fn contains(&self, path: &Path) -> io::Result<bool> {
+        match &self.archive_root {
+            Some(root) => Ok(fs::canonicalize(path)?.starts_with(root)),
+            None => Ok(true),
+        }
+    }
+
+    fn allowed(&self, path: &Path, found: &mut Discovery) -> bool {
+        match self.contains(path) {
+            Ok(allowed) => allowed,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => {
+                found.report(path, e);
+                false
+            }
+        }
+    }
+}
+
+fn discover(
+    options: &DiscoverOptions,
+    archive_from: Option<&Path>,
+    is_canceled: &dyn Fn() -> bool,
+) -> Discovery {
+    if archive_from.is_some() && options.home.as_os_str().is_empty() {
         return Discovery {
             errors: vec![Error::Invalid("archive home is required".into())],
             ..Default::default()
         };
     }
-    discover(options, |_| None, &is_canceled)
-}
-
-fn discover(
-    options: &DiscoverOptions,
-    env: impl Fn(&str) -> Option<OsString>,
-    is_canceled: &dyn Fn() -> bool,
-) -> Discovery {
     let mut found = Discovery::default();
     let home = if options.home.as_os_str().is_empty() {
         match std::env::home_dir() {
@@ -209,69 +257,117 @@ fn discover(
         options.home.clone()
     };
 
-    let configured = |name| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let configured = |name: &str| {
+        if archive_from.is_some() {
+            return None;
+        }
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     let harnesses = if options.harnesses.is_empty() {
         &Harness::ALL[..]
     } else {
         &options.harnesses
     };
+    let archive_root = if archive_from.is_some() {
+        match fs::canonicalize(&home) {
+            Ok(root) => Some(root),
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    found.report(&home, e);
+                }
+                return found;
+            }
+        }
+    } else {
+        None
+    };
+    let locations = SearchPaths {
+        home: &home,
+        archive_from,
+        archive_root,
+    };
+    let t3_base = configured("T3CODE_HOME").unwrap_or_else(|| home.join(".t3"));
+    let mut extra = t3_providers::roots(&locations, &t3_base, harnesses, is_canceled, &mut found);
+    let mut selected = HashSet::new();
     for &harness in harnesses {
         if is_canceled() {
             break;
         }
+        if !selected.insert(harness) {
+            continue;
+        }
+        // Account homes can be separate even when the actual session directories are linked.
+        let mut seen = HashSet::new();
+        let mut first = |path: &Path, found: &mut Discovery| {
+            locations.allowed(path, found) && seen.insert(root_identity(path))
+        };
+        let mut roots = |mut standard: Vec<PathBuf>, found: &mut Discovery| {
+            standard.extend(extra.dirs.remove(&harness).unwrap_or_default());
+            standard.retain(|p| !is_canceled() && first(p, found));
+            standard.into_iter().take_while(|_| !is_canceled())
+        };
+        let mut scan = |base: PathBuf, read: fn(&Path, &dyn Fn() -> bool, &mut Discovery)| {
+            for root in roots(vec![base], &mut found) {
+                read(&root, is_canceled, &mut found);
+            }
+        };
         match harness {
             Harness::T3Code => crate::t3::discover(
-                &configured("T3CODE_HOME").unwrap_or_else(|| home.join(".t3")),
+                &t3_base,
+                |path, found| locations.allowed(path, found),
                 is_canceled,
                 &mut found,
             ),
-            Harness::Cursor => history::cursor(
-                &configured("CURSOR_DATA_DIR")
+            Harness::Cursor => scan(
+                configured("CURSOR_DATA_DIR")
                     .unwrap_or_else(|| home.join(".cursor"))
                     .join("projects"),
-                is_canceled,
-                &mut found,
+                history::cursor,
             ),
-            Harness::Gemini => history::gemini(
-                &configured("GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini")),
-                is_canceled,
-                &mut found,
+            Harness::Gemini => scan(
+                configured("GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini")),
+                history::gemini,
             ),
-            Harness::Copilot => history::copilot(
-                &configured("COPILOT_HOME")
+            Harness::Copilot => scan(
+                configured("COPILOT_HOME")
                     .unwrap_or_else(|| home.join(".copilot"))
                     .join("session-state"),
-                is_canceled,
-                &mut found,
+                history::copilot,
             ),
-            Harness::Grok => history::grok(
-                &configured("GROK_HOME")
+            Harness::Grok => scan(
+                configured("GROK_HOME")
                     .unwrap_or_else(|| home.join(".grok"))
                     .join("sessions"),
-                is_canceled,
-                &mut found,
+                history::grok,
             ),
-            Harness::Dsh => history::dsh(
-                &configured("DSH_HOME")
+            Harness::Dsh => scan(
+                configured("DSH_HOME")
                     .unwrap_or_else(|| home.join(".dsh"))
                     .join("sessions"),
-                is_canceled,
-                &mut found,
+                history::dsh,
             ),
-            Harness::Muse => history::muse(&home.join("agents"), is_canceled, &mut found),
+            Harness::Muse => scan(home.join("agents"), history::muse),
             Harness::Grokbot => {
                 let db = home.join("sand-data/search-index.db");
-                if db.is_file()
+                if locations.allowed(&db, &mut found)
+                    && db.is_file()
                     && let Err(error) = harness.discover_file(&db, 0, is_canceled, &mut found)
                 {
                     found.report(&db, error);
                 }
             }
             Harness::ClaudeCode => {
-                for root in
-                    unique_dirs([configured("CLAUDE_CONFIG_DIR"), Some(home.join(".claude"))])
-                {
-                    let root = root.join("projects");
+                let homes = [configured("CLAUDE_CONFIG_DIR"), Some(home.join(".claude"))];
+                for root in roots(
+                    homes
+                        .into_iter()
+                        .flatten()
+                        .map(|dir| dir.join("projects"))
+                        .collect(),
+                    &mut found,
+                ) {
                     walk(
                         &root,
                         usize::MAX,
@@ -286,7 +382,15 @@ fn discover(
                 let root = configured("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
                 let current =
                     configured("CODEX_SESSIONS_DIR").unwrap_or_else(|| root.join("sessions"));
-                for (root, archived) in [(current, false), (root.join("archived_sessions"), true)] {
+                let dirs = [(current, false), (root.join("archived_sessions"), true)];
+                for (root, archived) in dirs
+                    .into_iter()
+                    .chain(std::mem::take(&mut extra.codex))
+                    .take_while(|_| !is_canceled())
+                {
+                    if !first(&root, &mut found) {
+                        continue;
+                    }
                     walk(
                         &root,
                         usize::MAX,
@@ -305,15 +409,20 @@ fn discover(
                         .unwrap_or_else(|| home.join(".pi/agent"))
                         .join("sessions")
                 });
-                walk(
-                    &path,
-                    5,
-                    &[".jsonl"],
-                    is_canceled,
-                    &mut found,
-                    layouts::pi_source,
-                );
-                if let Some(dir) = configured("PI_CODING_AGENT_SESSION_DIR") {
+                for dir in roots(vec![path], &mut found) {
+                    walk(
+                        &dir,
+                        5,
+                        &[".jsonl"],
+                        is_canceled,
+                        &mut found,
+                        layouts::pi_source,
+                    );
+                }
+                if let Some(dir) = configured("PI_CODING_AGENT_SESSION_DIR")
+                    && !is_canceled()
+                    && first(&dir, &mut found)
+                {
                     walk(
                         &dir,
                         1,
@@ -332,26 +441,44 @@ fn discover(
                 let data = configured("XDG_DATA_HOME")
                     .unwrap_or_else(|| home.join(".local/share"))
                     .join("opencode");
-                let paths = layouts::opencode_paths(
-                    configured("OPENCODE_DB_PATH"),
-                    configured("OPENCODE_DB"),
-                    &data,
-                    &mut found,
-                );
-                for path in paths.into_iter().take_while(|_| !is_canceled()) {
-                    layouts::opencode_sources(&path, &mut found);
+                let mut files = vec![];
+                let mut dirs = vec![];
+                if let Some(file) = configured("OPENCODE_DB_PATH") {
+                    files.push(file);
+                } else if let Some(name) = configured("OPENCODE_DB") {
+                    if name.as_os_str() != ":memory:" {
+                        files.push(data.join(name));
+                    }
+                } else {
+                    dirs.push(data);
+                }
+                for dir in roots(dirs, &mut found) {
+                    files.extend(layouts::opencode_paths(&dir, &mut found));
+                }
+                files.append(&mut extra.opencode_files);
+                let mut databases = HashSet::new();
+                for path in files.into_iter().take_while(|_| !is_canceled()) {
+                    if locations.allowed(&path, &mut found)
+                        && path.is_file()
+                        && databases.insert(root_identity(&path))
+                    {
+                        layouts::opencode_sources(&path, &mut found);
+                    }
                 }
             }
             Harness::Agy => {
-                let roots = if let Some(path) = configured("AGY_SESSIONS_DIR") {
+                let standard = if let Some(path) = configured("AGY_SESSIONS_DIR") {
                     vec![path]
                 } else {
-                    unique_dirs([
+                    [
                         configured("GEMINI_HOME").map(|path| path.join("antigravity-cli/brain")),
                         Some(home.join(".gemini/antigravity-cli/brain")),
-                    ])
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
                 };
-                for root in roots.into_iter().take_while(|_| !is_canceled()) {
+                for root in roots(standard, &mut found) {
                     layouts::agy_sources(&root, is_canceled, &mut found);
                 }
             }
@@ -370,6 +497,27 @@ fn discover(
     found
 }
 
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) enum RootIdentity {
+    #[cfg(unix)]
+    Inode(u64, u64),
+    Path(PathBuf),
+}
+
+pub(crate) fn root_identity(path: &Path) -> RootIdentity {
+    // Separate aliases of one database from copies that happen to carry the same IDs.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = fs::metadata(path)
+            && meta.ino() != 0
+        {
+            return RootIdentity::Inode(meta.dev(), meta.ino());
+        }
+    }
+    RootIdentity::Path(fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()))
+}
+
 /// Open a plain or zstd-compressed transcript with buffered, streaming reads.
 pub fn open_transcript(path: &Path) -> Result<Box<dyn BufRead>, Error> {
     let file = BufReader::new(File::open(path)?);
@@ -383,15 +531,6 @@ pub fn open_transcript(path: &Path) -> Result<Box<dyn BufRead>, Error> {
     } else {
         Ok(Box::new(file))
     }
-}
-
-fn unique_dirs(paths: [Option<PathBuf>; 2]) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
-    paths
-        .into_iter()
-        .flatten()
-        .filter(|path| seen.insert(fs::canonicalize(path).unwrap_or_else(|_| path.clone())))
-        .collect()
 }
 
 fn walk(

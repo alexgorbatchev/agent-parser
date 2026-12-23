@@ -265,22 +265,7 @@ fn pi_name_id(name: &str) -> Option<&str> {
     (!id.is_empty()).then_some(id)
 }
 
-pub(super) fn opencode_paths(
-    explicit: Option<PathBuf>,
-    native: Option<PathBuf>,
-    data: &Path,
-    found: &mut Discovery,
-) -> Vec<PathBuf> {
-    if let Some(path) = explicit {
-        return path.is_file().then_some(path).into_iter().collect();
-    }
-    if let Some(path) = native {
-        if path.as_os_str() == ":memory:" {
-            return vec![];
-        }
-        let path = data.join(path);
-        return path.is_file().then_some(path).into_iter().collect();
-    }
+pub(super) fn opencode_paths(data: &Path, found: &mut Discovery) -> Vec<PathBuf> {
     entries(data, found)
         .into_iter()
         .map(|entry| entry.path())
@@ -426,7 +411,7 @@ fn is_directory(entry: &fs::DirEntry) -> bool {
     entry.file_type().is_ok_and(|kind| kind.is_dir())
 }
 
-fn entries(path: &Path, found: &mut Discovery) -> Vec<fs::DirEntry> {
+pub(super) fn entries(path: &Path, found: &mut Discovery) -> Vec<fs::DirEntry> {
     match fs::read_dir(path) {
         Ok(entries) => entries
             .filter_map(|entry| match entry {

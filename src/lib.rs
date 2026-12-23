@@ -49,7 +49,8 @@ pub use codex_rollout::{CodexRolloutFilenameInfo, parse_codex_rollout_path};
 pub use common::Error;
 pub use discovery::{
     DiscoverOptions, Discovery, Harness, SessionReader, SessionSource, discover_archive,
-    discover_custom, discover_sessions, discover_sessions_until, open_transcript,
+    discover_archive_from, discover_custom, discover_sessions, discover_sessions_until,
+    open_transcript,
 };
 pub use duration::parse_go_duration;
 pub use file_modification::normalize_file_modification;

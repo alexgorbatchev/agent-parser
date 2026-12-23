@@ -1,5 +1,35 @@
-// SQLite columns and decoded payload_json fields consumed by the T3 Code reader.
+// Provider settings, SQLite columns and decoded payload_json fields consumed by discovery and replay.
 // See docs/session-readers.md for the source revisions and import precedence.
+export interface IT3ProviderEnvironmentEntry {
+  readonly name: string;
+  readonly value?: string;
+  readonly sensitive?: boolean;
+  readonly valueRedacted?: boolean;
+  readonly secret?: unknown; // Never resolved.
+}
+
+export interface IT3ProviderConfig {
+  readonly enabled?: boolean;
+  readonly setupMode?: "managed" | "existing"; // Managed Codex ignores inherited CODEX_HOME.
+  readonly homePath?: string; // Shared Codex home or Claude configuration directory.
+  readonly shadowHomePath?: string; // Codex authentication overlay, ignored for transcripts.
+  readonly launchArgs?: string; // Pi --session-dir.
+}
+
+export interface IT3ProviderInstance {
+  readonly driver: string;
+  readonly enabled?: boolean;
+  readonly usageAccess?: "allowed" | "denied";
+  readonly environment?: readonly IT3ProviderEnvironmentEntry[];
+  readonly config?: IT3ProviderConfig;
+}
+
+// userdata/settings.json or dev/settings.json under T3CODE_HOME.
+export interface IT3ServerSettings {
+  readonly providerInstances?: Readonly<Record<string, IT3ProviderInstance>>;
+  readonly providers?: Readonly<Record<string, IT3ProviderConfig>>; // Legacy driver defaults.
+}
+
 export interface IT3ProjectRow {
   readonly project_id: string;
   readonly workspace_root: string;

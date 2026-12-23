@@ -83,7 +83,11 @@ Output:
 
 `discover_sessions(&DiscoverOptions)` returns `Discovery` with session sources and errors. Supply a home directory and any harness filters. An empty filter includes every supported harness. `discover_sessions_until` also accepts a cancellation callback.
 
-`discover_archive(&options, is_canceled)` requires an explicit home and ignores local environment overrides. Pass each source to `visit_session_events` to select the correct reader, preserve session state and skip identified inherited history. Return false to stop delivery.
+Native discovery also checks T3 Code provider settings. Filtering for `Harness::Codex` includes the usual rollouts and isolated Codex accounts configured in T3. Filtering for `Harness::T3Code` reads only T3's thread database. When counting usage, choose one representation of the same work. Aliases of a native transcript directory or database are scanned once per harness.
+
+`discover_archive(&options, is_canceled)` requires an explicit home and ignores local environment overrides. For a moved archive, use `discover_archive_from(&options, Path::new("/original/home"), is_canceled)` to remap absolute provider paths under the original home into the copy. The original directory need not exist. Use a trusted archive tree.
+
+Pass each source to `visit_session_events` to select the correct reader, preserve session state and skip identified inherited history. Return false to stop delivery.
 
 ```rust,no_run
 use agent_parser::{DiscoverOptions, discover_archive, visit_session_events};
@@ -104,7 +108,7 @@ fn main() -> Result<(), agent_parser::Error> {
 }
 ```
 
-`open_transcript(path)` buffers plain and Zstandard transcripts. For individual records use `parse_cursor_line`, `parse_copilot_line`, `parse_grok_line`, `parse_dsh_line` or `parse_muse_line`. These functions take a byte slice. The session visitor handles Grok timing sidecars, Muse fork boundaries, Gemini edits and SQLite sessions. T3 Code uses the name `t3-code` and is included in default discovery. Select either T3 or the underlying provider when counting usage for the same work.
+`open_transcript(path)` buffers plain and Zstandard transcripts. For individual records use `parse_cursor_line`, `parse_copilot_line`, `parse_grok_line`, `parse_dsh_line` or `parse_muse_line`. These functions take a byte slice. The session visitor handles Grok timing sidecars, Muse fork boundaries, Gemini edits and SQLite sessions. T3 Code uses the name `t3-code` and is included in default discovery.
 
 ### Custom agents
 

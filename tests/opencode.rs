@@ -175,3 +175,47 @@ fn sqlite_reports_corruption_and_interrupts_running_queries() {
         Some(rusqlite::ErrorCode::OperationInterrupted)
     );
 }
+
+#[test]
+fn row_update_times_are_read_when_the_database_has_them() {
+    let read = |schema: &str, rows: &str| {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(SCHEMA).unwrap();
+        connection.execute_batch("INSERT INTO session VALUES('s',NULL,NULL,NULL,'/project',NULL,NULL,NULL,NULL,NULL,0,0,0,0,0,1,1,NULL,NULL);").unwrap();
+        connection.execute_batch(schema).unwrap();
+        connection.execute_batch(rows).unwrap();
+        let snapshot = OpencodeDb::new(connection).session_snapshot("s").unwrap();
+        (
+            snapshot.messages[0].time_updated,
+            snapshot.parts[0].time_updated,
+        )
+    };
+    let rows = |updated: &str| {
+        format!(
+            r#"INSERT INTO message VALUES('m','s',10,'{{"role":"user"}}'{updated});
+            INSERT INTO part VALUES('p','m','s',10,'{{"type":"text","text":"ask"}}'{updated});"#
+        )
+    };
+    assert_eq!(read("", &rows("")), (None, None));
+    assert_eq!(
+        read(
+            "ALTER TABLE message ADD COLUMN time_updated INTEGER; ALTER TABLE part ADD COLUMN time_updated INTEGER;",
+            &rows(",20"),
+        ),
+        (Some(20), Some(20))
+    );
+    let v2 = "CREATE TABLE session_v2 AS SELECT * FROM session;
+        CREATE TABLE session_message(id TEXT,session_id TEXT,type TEXT,seq INTEGER,time_created INTEGER,data TEXT";
+    let message = r#"INSERT INTO session_message VALUES('m','s','user',1,10,'{"text":"ask"}'"#;
+    assert_eq!(
+        read(&format!("{v2});"), &format!("{message});")),
+        (None, None)
+    );
+    assert_eq!(
+        read(
+            &format!("{v2},time_updated INTEGER);"),
+            &format!("{message},30);")
+        ),
+        (Some(30), Some(30))
+    );
+}

@@ -76,25 +76,27 @@ impl OpencodeDb {
         if self.v2()? {
             return Ok(opencode_v2::rows(&self.connection, Selection::Session(session))?.0);
         }
-        let mut stmt=self.connection.prepare("SELECT id,session_id,time_created,data FROM message WHERE session_id=? ORDER BY time_created ASC,id ASC")?;
-        let rows = stmt.query_map([session], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (id, session_id, time_created, data) = row?;
-            Ok(OpencodeMessage {
-                id,
-                session_id,
-                time_created,
-                data: parse_opencode_message_data(&data)?,
-            })
-        })
-        .collect()
+        let columns = crate::sqlite::projection(
+            &self.connection,
+            "message",
+            "id,session_id,time_created,data,time_updated",
+            &["id", "session_id", "time_created", "data"],
+        )?;
+        let mut stmt = self.connection.prepare(&format!(
+            "SELECT {columns} FROM message WHERE session_id=? ORDER BY time_created ASC,id ASC"
+        ))?;
+        let mut rows = stmt.query([session])?;
+        let mut messages = vec![];
+        while let Some(row) = rows.next()? {
+            messages.push(OpencodeMessage {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                time_created: row.get(2)?,
+                data: parse_opencode_message_data(&row.get::<_, String>(3)?)?,
+                time_updated: row.get(4)?,
+            });
+        }
+        Ok(messages)
     }
     pub fn get_parts(&self, session: &str) -> Result<Vec<OpencodePart>, Error> {
         if self.v2()? {
@@ -109,27 +111,28 @@ impl OpencodeDb {
         self.parts("message_id", message)
     }
     fn parts(&self, column: &str, id: &str) -> Result<Vec<OpencodePart>, Error> {
-        let mut stmt=self.connection.prepare(&format!("SELECT id,message_id,session_id,time_created,data FROM part WHERE {column}=? ORDER BY time_created ASC,id ASC"))?;
-        let rows = stmt.query_map([id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (id, message_id, session_id, time_created, data) = row?;
-            Ok(OpencodePart {
-                id,
-                message_id,
-                session_id,
-                time_created,
-                data: parse_opencode_part_data(&data)?,
-            })
-        })
-        .collect()
+        let columns = crate::sqlite::projection(
+            &self.connection,
+            "part",
+            "id,message_id,session_id,time_created,data,time_updated",
+            &["id", "message_id", "session_id", "time_created", "data"],
+        )?;
+        let mut stmt = self.connection.prepare(&format!(
+            "SELECT {columns} FROM part WHERE {column}=? ORDER BY time_created ASC,id ASC"
+        ))?;
+        let mut rows = stmt.query([id])?;
+        let mut parts = vec![];
+        while let Some(row) = rows.next()? {
+            parts.push(OpencodePart {
+                id: row.get(0)?,
+                message_id: row.get(1)?,
+                session_id: row.get(2)?,
+                time_created: row.get(3)?,
+                data: parse_opencode_part_data(&row.get::<_, String>(4)?)?,
+                time_updated: row.get(5)?,
+            });
+        }
+        Ok(parts)
     }
     pub fn get_projects(&self) -> Result<Vec<OpencodeProject>, Error> {
         let mut stmt = self

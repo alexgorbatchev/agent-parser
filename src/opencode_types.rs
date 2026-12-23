@@ -182,6 +182,9 @@ pub struct OpencodeMessage {
     pub id: String,
     pub session_id: String,
     pub time_created: i64,
+    /// When the row last changed. Absent in databases without the column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_updated: Option<i64>,
     pub data: OpencodeMessageData,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -191,6 +194,9 @@ pub struct OpencodePart {
     pub message_id: String,
     pub session_id: String,
     pub time_created: i64,
+    /// When the row last changed. Absent in databases without the column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_updated: Option<i64>,
     pub data: OpencodePartData,
 }
 /// Related rows observed within the same SQLite read transaction.

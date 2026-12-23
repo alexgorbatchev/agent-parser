@@ -20,8 +20,14 @@ pub(crate) fn rows(
         Selection::Session(id) => ("session_id", id),
         Selection::Message(id) => ("id", id),
     };
+    let columns = crate::sqlite::projection(
+        db,
+        "session_message",
+        "id,session_id,type,time_created,data,time_updated",
+        &["id", "session_id", "type", "time_created", "data"],
+    )?;
     let mut stmt = db.prepare(&format!(
-        "SELECT id,session_id,type,time_created,data FROM session_message
+        "SELECT {columns} FROM session_message
          WHERE {column}=? ORDER BY seq,id"
     ))?;
     let mut rows = stmt.query([id])?;
@@ -48,6 +54,7 @@ pub(crate) fn rows(
             id: row.get(0)?,
             session_id: row.get(1)?,
             time_created: value["time"]["created"].as_i64().unwrap_or(row.get(3)?),
+            time_updated: row.get(5)?,
             data,
         };
         let mut append = |ordinal: usize, data: OpencodePartData| {
@@ -56,6 +63,7 @@ pub(crate) fn rows(
                 message_id: msg.id.clone(),
                 session_id: msg.session_id.clone(),
                 time_created: msg.time_created,
+                time_updated: msg.time_updated,
                 data,
             });
         };

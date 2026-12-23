@@ -283,6 +283,8 @@ export interface IOpencodeMessageRow {
   readonly session_id: string;
   /** Epoch timestamp in milliseconds when message was inserted. */
   readonly time_created: number;
+  /** Epoch timestamp in milliseconds when the row last changed. */
+  readonly time_updated: number;
   /** JSON-encoded `IOpencodeMessageData` text. */
   readonly data: string;
 }
@@ -416,6 +418,8 @@ export interface IOpencodePartRow {
   readonly session_id: string;
   /** Epoch timestamp in milliseconds when the part was created. */
   readonly time_created: number;
+  /** Epoch timestamp in milliseconds when the row last changed. */
+  readonly time_updated: number;
   /** JSON-encoded `OpencodePartData` text. */
   readonly data: string;
 }
@@ -639,6 +643,8 @@ export interface IOpencodeSessionMessageRow {
   readonly type: string;
   readonly seq: number;
   readonly time_created: number;
+  /** Epoch timestamp in milliseconds when the row last changed. */
+  readonly time_updated: number;
   /** JSON-encoded IOpencodeV2MessageData. */
   readonly data: string;
 }

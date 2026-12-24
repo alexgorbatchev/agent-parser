@@ -422,3 +422,162 @@ fn file_changes_and_partial_usage_retain_native_evidence() {
         Err(Error::Invalid(_))
     ));
 }
+
+fn providers(db: &Connection) {
+    db.execute_batch(
+        "CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id TEXT PRIMARY KEY,
+            thread_id TEXT,payload_json TEXT);
+        CREATE TABLE orchestration_v2_projection_provider_turns(thread_id TEXT,ordinal INTEGER,
+            provider_turn_id TEXT PRIMARY KEY,payload_json TEXT);
+        CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY,thread_id TEXT,
+            provider_thread_id TEXT,payload_json TEXT);
+        CREATE TABLE orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,
+            run_id TEXT,child_thread_id TEXT,origin TEXT);",
+    )
+    .unwrap();
+}
+fn provider(db: &Connection, id: &str, thread: &str, driver: &str, native: &str, strength: &str) {
+    let payload =
+        json!({"nativeThreadRef":{"driver":driver,"nativeId":native,"strength":strength}});
+    db.execute(
+        "INSERT INTO orchestration_v2_projection_provider_threads VALUES(?,?,?)",
+        params![id, thread, payload.to_string()],
+    )
+    .unwrap();
+}
+fn links(home: &Path, thread: &str) -> Vec<(String, Option<(Harness, String)>)> {
+    let found = discover(home);
+    let source = found
+        .sources
+        .iter()
+        .find(|source| source.session_id == thread)
+        .unwrap();
+    events(source)
+        .into_iter()
+        .map(|event| {
+            let link = event.data.native_session;
+            (
+                event.event_type,
+                link.map(|link| (link.harness, link.session_id)),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn events_name_the_native_session_that_also_records_them() {
+    let dir = tempdir().unwrap();
+    let db = database(dir.path(), "userdata/statev2.sqlite");
+    modern(&db);
+    providers(&db);
+    thread(&db, "mixed", json!({}));
+    provider(&db, "p1", "mixed", "codex", "codex-session", "strong");
+    provider(
+        &db,
+        "p2",
+        "mixed",
+        "claudeAgent",
+        "claude-session",
+        "strong",
+    );
+    provider(&db, "p3", "mixed", "codex", "guess", "weak");
+    provider(&db, "p4", "mixed", "someone-new", "unknown", "strong");
+    for (ordinal, provider) in ["p1", "p2", "p3", "p4", ""].iter().enumerate() {
+        item(
+            &db,
+            "mixed",
+            ordinal as i64,
+            json!({"type":"assistant_message","text":"hi","providerThreadId":provider}),
+        );
+    }
+    item(
+        &db,
+        "mixed",
+        5,
+        json!({"type":"system_notice","message":"n","providerThreadId":"p1"}),
+    );
+    item(
+        &db,
+        "mixed",
+        6,
+        json!({"type":"approval_request","requestId":"r","prompt":"ok?","providerThreadId":"p1"}),
+    );
+    let usage = json!({"providerThreadId":"p2","completedAt":END,"turnTokenUsage":{"usageStatus":"complete","inputTokens":1,"outputTokens":1}});
+    db.execute(
+        "INSERT INTO orchestration_v2_projection_provider_turns VALUES('mixed',0,'t',?)",
+        [usage.to_string()],
+    )
+    .unwrap();
+
+    // One session covers rows that name no provider thread.
+    thread(&db, "single", json!({}));
+    let pi = "/home/u/.pi/agent/sessions/--work--/2026-02-01T00-00-00-001Z_pi-session.jsonl";
+    provider(&db, "p5", "single", "pi", pi, "strong");
+    item(
+        &db,
+        "single",
+        0,
+        json!({"id":"single","type":"user_message","text":"ask"}),
+    );
+
+    // Built-in subagents ran inside the parent's session, found by run, then by parent thread.
+    for (child, parent, run) in [
+        ("by-run", "mixed", Some("r1")),
+        ("by-parent", "single", None),
+        ("nested", "by-run", None),
+        ("app", "single", None),
+        ("ambiguous", "mixed", None),
+    ] {
+        thread(&db, child, json!({}));
+        item(
+            &db,
+            child,
+            0,
+            json!({"id":child,"type":"assistant_message","text":"work"}),
+        );
+        let origin = if child == "app" {
+            "app_owned"
+        } else {
+            "provider_native"
+        };
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_subagents VALUES(?1,?2,?3,?1,?4)",
+            params![child, parent, run, origin],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO orchestration_v2_projection_runs VALUES('r1','mixed','p2','{}')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let link = |harness, id: &str| Some((harness, id.to_owned()));
+    let codex = link(Harness::Codex, "codex-session");
+    let claude = link(Harness::ClaudeCode, "claude-session");
+    let mixed = links(dir.path(), "mixed");
+    let found: Vec<_> = mixed.iter().map(|(_, link)| link.clone()).collect();
+    assert_eq!(
+        found,
+        [
+            None,
+            codex,
+            claude.clone(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            claude.clone()
+        ],
+        "{mixed:?}"
+    );
+    let work = |thread: &str| links(dir.path(), thread)[1].1.clone();
+    assert_eq!(work("single"), link(Harness::Pi, "pi-session"));
+    assert_eq!(work("by-run"), claude);
+    assert_eq!(work("by-parent"), link(Harness::Pi, "pi-session"));
+    assert_eq!(work("nested"), claude);
+    assert_eq!(work("app"), None);
+    assert_eq!(work("ambiguous"), None);
+}

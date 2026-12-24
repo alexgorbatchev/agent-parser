@@ -122,8 +122,32 @@ export interface IT3NativeRef {
   readonly nativeId: string | null;
 }
 
+export interface IT3NativeThreadRef {
+  readonly driver: string;
+  readonly nativeId: string; // Pi stores its transcript path.
+  readonly strength: "strong" | string;
+}
+
+export interface IT3ProviderThreadRow {
+  readonly provider_thread_id: string;
+  readonly thread_id: string;
+  readonly payload_json: string; // IT3ProviderThread
+}
+
+export interface IT3ProviderThread {
+  readonly nativeThreadRef: IT3NativeThreadRef | null;
+}
+
+export interface IT3SubagentRow {
+  readonly thread_id: string; // Parent.
+  readonly child_thread_id: string;
+  readonly run_id: string | null; // The parent run that started it.
+  readonly origin: "provider_native" | "app_owned";
+}
+
 export interface IT3ItemBase {
   readonly id: string;
+  readonly providerThreadId?: string | null;
   readonly nativeItemRef: IT3NativeRef | null;
   readonly startedAt: string | null;
   readonly completedAt: string | null;
@@ -247,6 +271,7 @@ export interface IT3TurnUsage {
 }
 
 export interface IT3ProviderTurn {
+  readonly providerThreadId?: string;
   readonly model?: string;
   readonly startedAt: string | null;
   readonly completedAt: string | null;

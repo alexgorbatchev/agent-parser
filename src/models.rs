@@ -53,9 +53,20 @@ pub struct Image {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub file_id: String,
 }
+/// A session in a provider's own store.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSession {
+    pub harness: crate::Harness,
+    pub session_id: String,
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EventData {
+    /// The native session that also records this event. Set on T3 Code events that repeat work
+    /// a provider keeps in its own transcript, so a consumer can count that work once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_session: Option<NativeSession>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
     #[serde(skip_serializing_if = "Option::is_none")]

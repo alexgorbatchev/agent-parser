@@ -84,7 +84,7 @@ Output:
 
 `discover_sessions(&DiscoverOptions)` returns `Discovery` with session sources and errors. Supply a home directory and any harness filters. An empty filter includes every supported harness. `discover_sessions_until` also accepts a cancellation callback.
 
-Native discovery also checks T3 Code provider settings. Filtering for `Harness::Codex` includes the usual rollouts and isolated Codex accounts configured in T3. Filtering for `Harness::T3Code` reads only T3's thread database. When counting usage, choose one representation of the same work. Aliases of a native transcript directory or database are scanned once per harness.
+Native discovery also checks T3 Code provider settings. Filtering for `Harness::Codex` includes the usual rollouts and isolated Codex accounts configured in T3. Filtering for `Harness::T3Code` reads only T3's thread database. T3 events name the provider session that also records them in `data.nativeSession`. When counting usage, count that session once instead of both. Aliases of a native transcript directory or database are scanned once per harness.
 
 `discover_archive(&options, is_canceled)` requires an explicit home and ignores local environment overrides. For a moved archive, use `discover_archive_from(&options, Path::new("/original/home"), is_canceled)` to remap absolute provider paths under the original home into the copy. The original directory need not exist. Use a trusted archive tree.
 

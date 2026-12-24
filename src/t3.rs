@@ -13,6 +13,8 @@ use std::{collections::HashSet, path::Path};
 
 #[path = "t3_items.rs"]
 mod items;
+#[path = "t3_links.rs"]
+mod links;
 
 const THREADS: &str = "orchestration_v2_projection_threads";
 const ITEMS: &str = "orchestration_v2_projection_turn_items";
@@ -248,6 +250,14 @@ fn legacy_messages(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result
 fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), Error> {
     // A lazy migration initially copies just the first and last messages.
     // Until import completes, replay the original rows, then any new items.
+    let links = links::read(db, id)?;
+    let visit: &mut Visitor<'_> = &mut |mut event| {
+        // Rows without a provider thread belong to the thread's only native session.
+        if event.data.native_session.is_none() && links::is_shared(&event) {
+            event.data.native_session = links.only();
+        }
+        visit(event)
+    };
     let pending = db.table_exists(None, "orchestration_v2_legacy_imports")?
         && db.query_row(
             "SELECT EXISTS(SELECT 1 FROM orchestration_v2_legacy_imports
@@ -283,8 +293,10 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
         let mut rows = stmt.query((id, pending))?;
         while let Some(row) = rows.next()? {
             let item = payload(row, 0)?;
+            let link = links.get(s(&item, "providerThreadId"));
             if !items::decode(&item, row.get(1)?)?
                 .into_iter()
+                .map(|event| links::attach(event, link.as_ref()))
                 .all(&mut *visit)
             {
                 return Ok(());
@@ -314,10 +326,15 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
     } else if !has_items && !pending {
         return Err(Error::Invalid("missing T3 transcript projections".into()));
     }
-    usage(db, id, visit)
+    usage(db, id, &links, visit)
 }
 
-fn usage(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), Error> {
+fn usage(
+    db: &Connection,
+    id: &str,
+    links: &links::Links,
+    visit: &mut Visitor<'_>,
+) -> Result<(), Error> {
     if !db.table_exists(None, "orchestration_v2_projection_provider_turns")? {
         return Ok(());
     }
@@ -369,7 +386,13 @@ fn usage(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), Error
                 ..Default::default()
             },
         );
-        if !out.events.into_iter().all(&mut *visit) {
+        let link = links.get(s(&v, "providerThreadId"));
+        if !out
+            .events
+            .into_iter()
+            .map(|event| links::attach(event, link.as_ref()))
+            .all(&mut *visit)
+        {
             break;
         }
     }

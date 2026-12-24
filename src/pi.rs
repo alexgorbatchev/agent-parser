@@ -106,11 +106,13 @@ pub fn parse_pi_line(line: &[u8], fallback_cwd: &str) -> Result<Vec<ParsedEvent>
                         ..Default::default()
                     },
                 ),
+                // The user ran this with `!`. No agent turn surrounds it.
                 "bashExecution" => {
                     let id = opt(s(&raw, "id"));
                     emit(
                         "tool_call",
                         EventData {
+                            role: Some("user".into()),
                             tool_name: Some("bash".into()),
                             tool_call_id: id.clone(),
                             tool_input: serde_json::json!({"command":msg["command"]})
@@ -123,6 +125,7 @@ pub fn parse_pi_line(line: &[u8], fallback_cwd: &str) -> Result<Vec<ParsedEvent>
                     emit(
                         "tool_result",
                         EventData {
+                            role: Some("user".into()),
                             tool_name: Some("bash".into()),
                             tool_call_id: id,
                             tool_output: opt(s(msg, "output")),

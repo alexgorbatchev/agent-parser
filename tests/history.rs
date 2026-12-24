@@ -585,6 +585,9 @@ fn claude_and_pi_forks_filter_replayed_context_and_retain_native_entries() {
         ]
     );
     assert_eq!(e[3].data.is_error, Some(false));
+    for shell in &e[2..4] {
+        assert_eq!(shell.data.role.as_deref(), Some("user"));
+    }
 }
 
 #[test]

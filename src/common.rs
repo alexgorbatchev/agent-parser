@@ -83,6 +83,7 @@ pub(crate) fn event(kind: &str, ts: i64, cwd: &str, branch: &str, data: EventDat
         cwd: cwd.into(),
         git_branch: branch.into(),
         data,
+        record: None,
     }
 }
 pub(crate) fn title(prompt: &str) -> Option<String> {

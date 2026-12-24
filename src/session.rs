@@ -1,6 +1,7 @@
 use crate::{
     common::{record, s},
     discovery::bounded_line,
+    record::attach,
     *,
 };
 use std::{collections::HashMap, path::Path};
@@ -11,22 +12,42 @@ pub fn visit_session_events<R: SessionReader>(
     source: &SessionSource<R>,
     mut visit: impl FnMut(ParsedEvent) -> bool,
 ) -> Result<(), Error> {
-    let cwd = source.cwd.to_string_lossy();
-    let mut emit = |mut event: ParsedEvent| {
-        if event.cwd.is_empty() {
-            event.cwd = cwd.to_string();
-        }
-        if event.git_branch.is_empty() {
-            event.git_branch.clone_from(&source.git_branch);
-        }
-        visit(event)
-    };
-    source.harness.visit(source, &mut emit)
+    source
+        .harness
+        .visit(source, &mut |event| visit(locate(source, event)))
+}
+
+/// As [visit_session_events], but a transcript line that cannot be read is reported and skipped
+/// instead of ending the session. An error that prevents reading on is still returned.
+pub fn visit_stored_session(
+    source: &SessionSource,
+    mut visit: impl FnMut(ParsedEvent) -> bool,
+    mut report: impl FnMut(Error),
+) -> Result<(), Error> {
+    visit_builtin(
+        source,
+        &mut |event| visit(locate(source, event)),
+        &mut |error| {
+            report(error);
+            Ok(())
+        },
+    )
+}
+
+fn locate<R>(source: &SessionSource<R>, mut event: ParsedEvent) -> ParsedEvent {
+    if event.cwd.is_empty() {
+        event.cwd = source.cwd.to_string_lossy().into_owned();
+    }
+    if event.git_branch.is_empty() {
+        event.git_branch.clone_from(&source.git_branch);
+    }
+    event
 }
 
 pub(crate) fn visit_builtin(
     source: &SessionSource,
     mut emit: &mut dyn FnMut(ParsedEvent) -> bool,
+    report: &mut dyn FnMut(Error) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let path = &source.path;
     let cwd = source.cwd.to_string_lossy();
@@ -56,12 +77,24 @@ pub(crate) fn visit_builtin(
     };
     let mut inherited = source.is_fork;
     let mut line = vec![];
+    let mut offset = 0;
     while bounded_line(&mut reader, &mut line)? {
+        // An unfinished last line keeps its identity once its line ending is written.
+        offset += line.len() as u64 + u64::from(!line.ends_with(b"\n"));
+        while matches!(line.last(), Some(b'\n' | b'\r')) {
+            line.pop();
+        }
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
         if inherited {
-            let v = record(&line)?;
+            let v = match record(&line) {
+                Ok(v) => v,
+                Err(error) => {
+                    report(error)?;
+                    continue;
+                }
+            };
             match source.harness {
                 Harness::Muse if s(&v, "type") != "session_header" => {
                     if s(&v, "source") != "runtime.side_chat" {
@@ -85,21 +118,33 @@ pub(crate) fn visit_builtin(
                 _ => {}
             }
         }
-        let events = match source.harness {
-            Harness::Agy => agy.parse_line(&line)?,
-            Harness::ClaudeCode => claude.parse_line(&line)?,
-            Harness::Codex => codex.parse_line(&line)?,
-            Harness::Pi => parse_pi_line(&line, &cwd)?,
-            Harness::Cursor => parse_cursor_line(&line)?,
-            Harness::Copilot => parse_copilot_line(&line)?,
-            Harness::Dsh => parse_dsh_line(&line)?,
-            Harness::Muse => parse_muse_line(&line)?,
-            Harness::Grok => times.parse(&line)?,
+        let parsed = match source.harness {
+            Harness::Agy => agy.parse_line(&line),
+            Harness::ClaudeCode => claude.parse_line(&line),
+            Harness::Codex => codex.parse_line(&line),
+            Harness::Pi => parse_pi_line(&line, &cwd),
+            Harness::Cursor => parse_cursor_line(&line),
+            Harness::Copilot => parse_copilot_line(&line),
+            Harness::Dsh => parse_dsh_line(&line),
+            Harness::Muse => parse_muse_line(&line),
+            Harness::Grok => times.parse(&line),
             Harness::Gemini | Harness::Grokbot | Harness::Opencode | Harness::T3Code => {
                 unreachable!()
             }
         };
-        if !events.into_iter().all(&mut emit) {
+        let events = match parsed {
+            Ok(events) if events.is_empty() => continue,
+            Ok(events) => events,
+            Err(error) => {
+                report(error)?;
+                continue;
+            }
+        };
+        let record = RecordId {
+            id: transcript_record_id(source.harness, &line, offset),
+            ..Default::default()
+        };
+        if !events.into_iter().all(|event| emit(attach(event, &record))) {
             return Ok(());
         }
     }

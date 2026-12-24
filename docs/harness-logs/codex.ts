@@ -418,7 +418,8 @@ export interface ICodexTurnContextPayload {
   readonly timezone?: string;
   /** Active model for this turn (e.g. "gpt-5.4"). */
   readonly model: string;
-  readonly approval_policy: string;
+  /** A policy name, or per-category permissions. */
+  readonly approval_policy: string | { readonly granular: Readonly<Record<string, boolean>> };
   readonly approvals_reviewer?: string;
   /** Absent in older histories, which record only `sandbox_policy`. */
   readonly permission_profile?: Readonly<Record<string, unknown>>;

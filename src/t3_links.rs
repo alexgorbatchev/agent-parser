@@ -16,12 +16,14 @@ pub(super) struct Links(HashMap<String, Option<NativeSession>>);
 
 impl Links {
     /// The session behind a row. T3 files a subagent call under the child's provider thread, which
-    /// is not this thread's, so the run that made the call decides.
-    pub fn resolve(&self, provider_thread: &str, run: &str) -> Option<NativeSession> {
-        if let Some(session) = self.0.get(provider_thread).or_else(|| self.0.get(run)) {
+    /// is not this thread's, so the provider thread of the run that made the call decides. The run's
+    /// is empty when it never got one.
+    pub fn resolve(&self, provider_thread: &str, run: Option<&str>) -> Option<NativeSession> {
+        let own = self.0.get(provider_thread);
+        if let Some(session) = own.or_else(|| self.0.get(run?)) {
             return session.clone();
         }
-        if !provider_thread.is_empty() || !run.is_empty() {
+        if !provider_thread.is_empty() || run.is_some() {
             return None;
         }
         self.only()

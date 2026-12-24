@@ -1,10 +1,12 @@
 //! T3 Code's local SQLite projections. The event journal and search tables
 //! contain additional copies of the conversation and are not transcript inputs.
 use crate::{
-    Discovery, Error, EventData, Harness, NativeSession, ParsedEvent, SessionSource, TokenUsage,
+    Discovery, Error, EventData, Harness, NativeSession, ParsedEvent, RecordId, SessionSource,
+    TokenUsage,
     common::{event, opt, record, s},
     discovery::root_identity,
     history::Events,
+    record::{attach, digest, editable},
     sqlite::open_read_only,
 };
 use rusqlite::{Connection, OptionalExtension, Row};
@@ -231,6 +233,11 @@ fn legacy_messages(
     ))?;
     let mut rows = stmt.query([id])?;
     while let Some(row) = rows.next()? {
+        let record = RecordId {
+            id: format!("message:{}", row.get::<_, String>(0)?),
+            revision: Some(digest(row.get::<_, String>(2)?.as_bytes())),
+            updated_at: None,
+        };
         let attachments = row
             .get::<_, Option<String>>(4)?
             .map(|json| serde_json::from_str(&json))
@@ -245,7 +252,7 @@ fn legacy_messages(
         )
         .into_iter()
         .map(|event| links::attach(event, link))
-        .all(&mut *visit)
+        .all(|event| visit(attach(event, &record)))
         {
             return Ok(false);
         }
@@ -257,7 +264,7 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
     // A lazy migration initially copies just the first and last messages.
     // Until import completes, replay the original rows, then any new items.
     let links = links::read(db, id)?;
-    let only = links.resolve("", "");
+    let only = links.resolve("", None);
     let pending = db.table_exists(None, "orchestration_v2_legacy_imports")?
         && db.query_row(
             "SELECT EXISTS(SELECT 1 FROM orchestration_v2_legacy_imports
@@ -296,8 +303,13 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
         } else {
             "NULL"
         };
+        let run = if has_provider_thread {
+            "r.run_id"
+        } else {
+            "NULL"
+        };
         let mut stmt = db.prepare(&format!(
-            "SELECT i.payload_json,{model},{provider_thread} FROM orchestration_v2_projection_turn_items i {join}
+            "SELECT i.payload_json,{model},{provider_thread},{run} FROM orchestration_v2_projection_turn_items i {join}
              WHERE i.thread_id=? AND (NOT ? OR i.turn_item_id NOT GLOB 'migration:v1:turn-item:*')
              ORDER BY i.ordinal,i.turn_item_id"
         ))?;
@@ -305,14 +317,18 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
         while let Some(row) = rows.next()? {
             let item = payload(row, 0)?;
             let run: Option<String> = row.get(2)?;
-            let link = links.resolve(
-                s(&item, "providerThreadId"),
-                run.as_deref().unwrap_or_default(),
+            // A run that never got a provider thread is known to have none.
+            let run = run.or_else(|| row.get::<_, Option<String>>(3).ok()?.map(|_| String::new()));
+            let link = links.resolve(s(&item, "providerThreadId"), run.as_deref());
+            let record = editable(
+                format!("item:{}", s(&item, "id")),
+                &item,
+                time(s(&item, "updatedAt")).ok(),
             );
             if !items::decode(&item, row.get(1)?)?
                 .into_iter()
                 .map(|event| links::attach(event, link.as_ref()))
-                .all(&mut *visit)
+                .all(|event| visit(attach(event, &record)))
             {
                 return Ok(());
             }
@@ -325,6 +341,7 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
         let mut rows = stmt.query([id])?;
         while let Some(row) = rows.next()? {
             let v = payload(row, 3)?;
+            let record = editable(format!("message:{}", row.get::<_, String>(0)?), &v, None);
             if !items::message(
                 &row.get::<_, String>(0)?,
                 &row.get::<_, String>(1)?,
@@ -334,7 +351,7 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
             )
             .into_iter()
             .map(|event| links::attach(event, only.as_ref()))
-            .all(&mut *visit)
+            .all(|event| visit(attach(event, &record)))
             {
                 return Ok(());
             }
@@ -355,7 +372,7 @@ fn usage(
         return Ok(());
     }
     let mut stmt = db.prepare(
-        "SELECT payload_json FROM orchestration_v2_projection_provider_turns
+        "SELECT payload_json,provider_turn_id FROM orchestration_v2_projection_provider_turns
          WHERE thread_id=? ORDER BY ordinal,provider_turn_id",
     )?;
     let mut rows = stmt.query([id])?;
@@ -363,6 +380,7 @@ fn usage(
         let v = payload(row, 0)?;
         // tokenUsage is a context gauge. Only turnTokenUsage counts model work.
         let u = &v["turnTokenUsage"];
+        let record = editable(format!("turn:{}", row.get::<_, String>(1)?), u, None);
         if !u.is_object() || u["localCommand"] == true || u["usageStatus"] == "unavailable" {
             continue;
         }
@@ -402,12 +420,12 @@ fn usage(
                 ..Default::default()
             },
         );
-        let link = links.resolve(s(&v, "providerThreadId"), "");
+        let link = links.resolve(s(&v, "providerThreadId"), None);
         if !out
             .events
             .into_iter()
             .map(|event| links::attach(event, link.as_ref()))
-            .all(&mut *visit)
+            .all(|event| visit(attach(event, &record)))
         {
             break;
         }

@@ -88,6 +88,8 @@ Native discovery also checks T3 Code provider settings. Filtering for `Harness::
 
 `discover_archive(&options, is_canceled)` requires an explicit home and ignores local environment overrides. For a moved archive, use `discover_archive_from(&options, Path::new("/original/home"), is_canceled)` to remap absolute provider paths under the original home into the copy. The original directory need not exist. Use a trusted archive tree.
 
+Each event of a stored session carries the identity of its record in `record`. It does not depend on machine, path or compression, and matches `transcript_record_id` for a line read live. Use `visit_stored_session` to report and skip damaged lines instead of stopping at the first.
+
 Pass each source to `visit_session_events` to select the correct reader, preserve session state and skip identified inherited history. Return false to stop delivery.
 
 ```rust,no_run

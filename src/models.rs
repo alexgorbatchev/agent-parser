@@ -135,4 +135,17 @@ pub struct ParsedEvent {
     pub cwd: String,
     pub git_branch: String,
     pub data: EventData,
+    /// The stored record behind the event. Set when reading a stored session, never serialized.
+    #[serde(skip)]
+    pub record: Option<RecordId>,
+}
+/// Identifies a record within its session, independent of machine and path. Several events can
+/// come from one record.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RecordId {
+    pub id: String,
+    /// Content fingerprint of a record its harness can edit in place.
+    pub revision: Option<String>,
+    /// When the harness last changed the record, in Unix milliseconds.
+    pub updated_at: Option<i64>,
 }

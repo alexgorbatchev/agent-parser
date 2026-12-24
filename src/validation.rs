@@ -78,10 +78,13 @@ pub(crate) fn claude(v: &Value) -> Result<(), Error> {
             "name",
             "lastPrompt",
             "question",
-            "error",
             "requestId",
         ],
     )?;
+    // System retry notices carry a structured error.
+    if v["type"] != "system" {
+        fields(v, Kind::Text, &["error"])?;
+    }
     fields(v, Kind::Boolean, &["isSidechain", "isApiErrorMessage"])?;
     fields(
         v,
@@ -263,7 +266,6 @@ pub(crate) fn codex(v: &Value) -> Result<(), Error> {
                     "timezone",
                     "model",
                     "personality",
-                    "approval_policy",
                     "summary",
                 ],
             )?;

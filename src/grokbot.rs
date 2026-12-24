@@ -1,5 +1,5 @@
 use crate::sqlite::open_read_only;
-use crate::{Error, ParsedEvent, history::Events};
+use crate::{Error, ParsedEvent, RecordId, history::Events, record::attach};
 use std::path::Path;
 
 const VALID: &str = "typeof(agent_id)='text' AND typeof(role)='text' AND typeof(body)='text' AND typeof(timestamp_ms)='integer'";
@@ -32,7 +32,7 @@ pub(crate) fn visit(
 ) -> Result<(), Error> {
     let db = open_read_only(path)?;
     let mut stmt = db.prepare(&format!(
-        "SELECT role,body,timestamp_ms FROM messages WHERE agent_id=? AND {VALID}
+        "SELECT role,body,timestamp_ms,CAST(id AS TEXT) FROM messages WHERE agent_id=? AND {VALID}
          ORDER BY seq IS NULL,seq,timestamp_ms,id"
     ))?;
     let mut rows = stmt.query([id])?;
@@ -44,7 +44,15 @@ pub(crate) fn visit(
         let role: String = row.get(0)?;
         if matches!(role.as_str(), "user" | "assistant") {
             out.message(&role, &row.get::<_, String>(1)?, vec![]);
-            if !out.events.into_iter().all(&mut *visit) {
+            let record = RecordId {
+                id: format!("row:{}", row.get::<_, String>(3)?),
+                ..Default::default()
+            };
+            if !out
+                .events
+                .into_iter()
+                .all(|event| visit(attach(event, &record)))
+            {
                 break;
             }
         }

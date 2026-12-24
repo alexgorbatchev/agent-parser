@@ -1,8 +1,9 @@
 use crate::{
-    Error, EventData, Image, ParsedEvent, SessionSource, TokenUsage,
+    Error, EventData, Image, ParsedEvent, RecordId, SessionSource, TokenUsage,
     common::*,
     discovery::bounded_line,
     history::{Events, items},
+    record::{attach, editable},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -152,7 +153,7 @@ fn visit_log(
     drop(replay.index);
     let mut current = None;
     let mut value = Value::Null;
-    for position in replay.messages {
+    for (index, position) in replay.messages.into_iter().enumerate() {
         if current != Some(position.offset) {
             if offset != position.offset {
                 reader.seek(SeekFrom::Start(position.offset))?;
@@ -166,11 +167,24 @@ fn visit_log(
             Some(i) => &checkpoint(&value)[i],
             None => &value,
         };
-        if !message(msg)?.into_iter().all(&mut *visit) {
+        let record = message_record(msg, index);
+        if !message(msg)?
+            .into_iter()
+            .all(|event| visit(attach(event, &record)))
+        {
             break;
         }
     }
     Ok(())
+}
+
+/// Gemini rewrites its file when a message changes. Messages without an ID use their position.
+fn message_record(message: &Value, index: usize) -> RecordId {
+    let id = match message["id"].as_str().filter(|id| !id.is_empty()) {
+        Some(id) => format!("message:{id}"),
+        None => format!("at:{index}"),
+    };
+    editable(id, message, None)
 }
 
 pub(crate) fn visit(
@@ -187,11 +201,15 @@ pub(crate) fn visit(
     let Some(messages) = messages.as_array() else {
         return Err(Error::Invalid("missing Gemini messages array".into()));
     };
-    for msg in messages {
+    for (index, msg) in messages.iter().enumerate() {
         if log && s(msg, "sessionId") != source.session_id {
             continue;
         }
-        if !message(msg)?.into_iter().all(&mut *visit) {
+        let record = message_record(msg, index);
+        if !message(msg)?
+            .into_iter()
+            .all(|event| visit(attach(event, &record)))
+        {
             break;
         }
     }

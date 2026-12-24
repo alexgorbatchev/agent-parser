@@ -56,7 +56,7 @@ impl SessionReader for Harness {
         source: &SessionSource,
         emit: &mut dyn FnMut(ParsedEvent) -> bool,
     ) -> Result<(), Error> {
-        crate::session::visit_builtin(source, emit)
+        crate::session::visit_builtin(source, emit, &mut Err)
     }
     fn discover_file(
         &self,

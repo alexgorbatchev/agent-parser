@@ -1,7 +1,7 @@
 //! T3 Code's local SQLite projections. The event journal and search tables
 //! contain additional copies of the conversation and are not transcript inputs.
 use crate::{
-    Discovery, Error, EventData, Harness, ParsedEvent, SessionSource, TokenUsage,
+    Discovery, Error, EventData, Harness, NativeSession, ParsedEvent, SessionSource, TokenUsage,
     common::{event, opt, record, s},
     discovery::root_identity,
     history::Events,
@@ -205,7 +205,7 @@ pub(crate) fn visit(src: &SessionSource, visit: &mut Visitor<'_>) -> Result<(), 
             return Ok(());
         }
         if table == LEGACY {
-            legacy_messages(&tx, id, visit)?;
+            legacy_messages(&tx, id, None, visit)?;
         } else {
             transcript(&tx, id, visit)?;
         }
@@ -214,7 +214,12 @@ pub(crate) fn visit(src: &SessionSource, visit: &mut Visitor<'_>) -> Result<(), 
     Err(Error::Invalid("T3 thread is missing or deleted".into()))
 }
 
-fn legacy_messages(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<bool, Error> {
+fn legacy_messages(
+    db: &Connection,
+    id: &str,
+    link: Option<&NativeSession>,
+    visit: &mut Visitor<'_>,
+) -> Result<bool, Error> {
     let attachments = if db.column_exists(None, OLD_MESSAGES, "attachments_json")? {
         "attachments_json"
     } else {
@@ -239,6 +244,7 @@ fn legacy_messages(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result
             &attachments,
         )
         .into_iter()
+        .map(|event| links::attach(event, link))
         .all(&mut *visit)
         {
             return Ok(false);
@@ -251,13 +257,7 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
     // A lazy migration initially copies just the first and last messages.
     // Until import completes, replay the original rows, then any new items.
     let links = links::read(db, id)?;
-    let visit: &mut Visitor<'_> = &mut |mut event| {
-        // Rows without a provider thread belong to the thread's only native session.
-        if event.data.native_session.is_none() && links::is_shared(&event) {
-            event.data.native_session = links.only();
-        }
-        visit(event)
-    };
+    let only = links.resolve("", "");
     let pending = db.table_exists(None, "orchestration_v2_legacy_imports")?
         && db.query_row(
             "SELECT EXISTS(SELECT 1 FROM orchestration_v2_legacy_imports
@@ -265,7 +265,7 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
             [id],
             |r| r.get::<_, bool>(0),
         )?;
-    if pending && !legacy_messages(db, id, visit)? {
+    if pending && !legacy_messages(db, id, only.as_ref(), visit)? {
         return Ok(());
     }
     let has_items = db.table_exists(None, ITEMS)?;
@@ -285,15 +285,30 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
         } else {
             ("NULL", "")
         };
+        let has_provider_thread = !join.is_empty()
+            && db.column_exists(
+                None,
+                "orchestration_v2_projection_runs",
+                "provider_thread_id",
+            )?;
+        let provider_thread = if has_provider_thread {
+            "r.provider_thread_id"
+        } else {
+            "NULL"
+        };
         let mut stmt = db.prepare(&format!(
-            "SELECT i.payload_json,{model} FROM orchestration_v2_projection_turn_items i {join}
+            "SELECT i.payload_json,{model},{provider_thread} FROM orchestration_v2_projection_turn_items i {join}
              WHERE i.thread_id=? AND (NOT ? OR i.turn_item_id NOT GLOB 'migration:v1:turn-item:*')
              ORDER BY i.ordinal,i.turn_item_id"
         ))?;
         let mut rows = stmt.query((id, pending))?;
         while let Some(row) = rows.next()? {
             let item = payload(row, 0)?;
-            let link = links.get(s(&item, "providerThreadId"));
+            let run: Option<String> = row.get(2)?;
+            let link = links.resolve(
+                s(&item, "providerThreadId"),
+                run.as_deref().unwrap_or_default(),
+            );
             if !items::decode(&item, row.get(1)?)?
                 .into_iter()
                 .map(|event| links::attach(event, link.as_ref()))
@@ -318,6 +333,7 @@ fn transcript(db: &Connection, id: &str, visit: &mut Visitor<'_>) -> Result<(), 
                 &v["attachments"],
             )
             .into_iter()
+            .map(|event| links::attach(event, only.as_ref()))
             .all(&mut *visit)
             {
                 return Ok(());
@@ -386,7 +402,7 @@ fn usage(
                 ..Default::default()
             },
         );
-        let link = links.get(s(&v, "providerThreadId"));
+        let link = links.resolve(s(&v, "providerThreadId"), "");
         if !out
             .events
             .into_iter()

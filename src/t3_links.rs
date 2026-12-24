@@ -10,18 +10,27 @@ const RUNS: &str = "orchestration_v2_projection_runs";
 // Subagents nest a few levels at most. The bound stops a damaged database from looping.
 const MAX_DEPTH: usize = 16;
 
+/// Provider threads by ID. One without a usable reference has no session.
 #[derive(Default)]
-pub(super) struct Links(HashMap<String, NativeSession>);
+pub(super) struct Links(HashMap<String, Option<NativeSession>>);
 
 impl Links {
-    pub fn get(&self, provider_thread: &str) -> Option<NativeSession> {
-        self.0.get(provider_thread).cloned()
+    /// The session behind a row. T3 files a subagent call under the child's provider thread, which
+    /// is not this thread's, so the run that made the call decides.
+    pub fn resolve(&self, provider_thread: &str, run: &str) -> Option<NativeSession> {
+        if let Some(session) = self.0.get(provider_thread).or_else(|| self.0.get(run)) {
+            return session.clone();
+        }
+        if !provider_thread.is_empty() || !run.is_empty() {
+            return None;
+        }
+        self.only()
     }
-    /// The session of a thread that used exactly one.
-    pub fn only(&self) -> Option<NativeSession> {
+    /// The session of a thread that used exactly one provider session, and nothing unidentified.
+    fn only(&self) -> Option<NativeSession> {
         let sessions: HashSet<_> = self.0.values().collect();
         match sessions.into_iter().collect::<Vec<_>>()[..] {
-            [session] => Some(session.clone()),
+            [session] => session.clone(),
             _ => None,
         }
     }
@@ -68,9 +77,8 @@ fn select(db: &Connection, condition: &str, thread: &str) -> Result<Links, Error
     let mut rows = stmt.query([thread])?;
     let mut links = HashMap::new();
     while let Some(row) = rows.next()? {
-        if let Some(session) = session(&super::payload(row, 1)?["nativeThreadRef"]) {
-            links.insert(row.get(0)?, session);
-        }
+        let session = session(&super::payload(row, 1)?["nativeThreadRef"]);
+        links.insert(row.get(0)?, session);
     }
     Ok(Links(links))
 }
@@ -88,6 +96,7 @@ fn session(reference: &Value) -> Option<NativeSession> {
         "antigravity" => (Harness::Agy, id),
         "cursor" => (Harness::Cursor, id),
         "grok" => (Harness::Grok, id),
+        "muse" => (Harness::Muse, id),
         // Pi is resumed by transcript path: <time>_<session ID>.jsonl.
         "pi" => {
             let name = id.rsplit(['/', '\\']).next()?.strip_suffix(".jsonl")?;
@@ -102,10 +111,12 @@ fn session(reference: &Value) -> Option<NativeSession> {
 }
 
 /// Whether a provider's own transcript records this kind of event too. Approvals and notices are
-/// T3's.
-pub(super) fn is_shared(event: &ParsedEvent) -> bool {
-    !matches!(event.event_type.as_str(), "run_started" | "system_notice")
-        && event.data.tool_name.as_deref() != Some("approval_request")
+/// T3's, and so are some errors, which would be lost if a consumer left them out.
+fn is_shared(event: &ParsedEvent) -> bool {
+    !matches!(
+        event.event_type.as_str(),
+        "run_started" | "system_notice" | "error"
+    ) && event.data.tool_name.as_deref() != Some("approval_request")
 }
 
 pub(super) fn attach(mut event: ParsedEvent, session: Option<&NativeSession>) -> ParsedEvent {

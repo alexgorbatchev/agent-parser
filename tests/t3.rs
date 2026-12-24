@@ -581,3 +581,66 @@ fn events_name_the_native_session_that_also_records_them() {
     assert_eq!(work("app"), None);
     assert_eq!(work("ambiguous"), None);
 }
+
+#[test]
+fn work_of_an_unidentified_provider_is_never_credited_to_another_session() {
+    let dir = tempdir().unwrap();
+    let db = database(dir.path(), "userdata/statev2.sqlite");
+    modern(&db);
+    providers(&db);
+    db.execute_batch(
+        "INSERT INTO orchestration_v2_projection_runs VALUES('run','main','known','{}');",
+    )
+    .unwrap();
+    thread(&db, "main", json!({}));
+    provider(&db, "known", "main", "codex", "codex-session", "strong");
+    provider(&db, "vague", "main", "claudeAgent", "guess", "weak");
+    let reply = |id: &str, provider: &str| json!({"id":id,"type":"assistant_message","text":"hi","providerThreadId":provider});
+    item(&db, "main", 0, reply("a", "known"));
+    item(&db, "main", 1, reply("b", "vague"));
+    // T3 files a subagent call under the child's provider thread. Its run names the parent's.
+    item(&db, "main", 2, reply("c", "child-thread"));
+    item(
+        &db,
+        "main",
+        3,
+        json!({"id":"d","type":"error","failure":{"message":"lost"},"providerThreadId":"known"}),
+    );
+    let usage = json!({"providerThreadId":"vague","completedAt":END,"turnTokenUsage":{"usageStatus":"complete","inputTokens":1,"outputTokens":1}});
+    db.execute(
+        "INSERT INTO orchestration_v2_projection_provider_turns VALUES('main',0,'t',?)",
+        [usage.to_string()],
+    )
+    .unwrap();
+    thread(&db, "muse", json!({}));
+    provider(&db, "m", "muse", "muse", "muse-session", "strong");
+    item(&db, "muse", 0, reply("e", "m"));
+    // Rows that name nothing cannot be placed when one provider is unidentified.
+    thread(&db, "unplaced", json!({}));
+    provider(&db, "k2", "unplaced", "codex", "codex-2", "strong");
+    provider(&db, "v2", "unplaced", "codex", "", "strong");
+    item(
+        &db,
+        "unplaced",
+        0,
+        json!({"id":"f","type":"user_message","text":"ask"}),
+    );
+    db.execute(
+        "UPDATE orchestration_v2_projection_turn_items SET run_id=NULL WHERE thread_id='unplaced'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let found = |thread: &str| {
+        links(dir.path(), thread)
+            .into_iter()
+            .map(|(_, link)| link.map(|(_, id)| id).unwrap_or_default())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        found("main"),
+        ["", "codex-session", "", "codex-session", "", ""]
+    );
+    assert_eq!(found("muse"), ["", "muse-session"]);
+    assert_eq!(found("unplaced"), ["", ""]);
+}

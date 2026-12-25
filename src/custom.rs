@@ -181,7 +181,9 @@ pub fn discover_custom<R: SessionReader>(
                     continue;
                 }
             };
-            if let Err(e) = reader.discover_file(path, modified_at(&meta), &canceled, &mut found) {
+            if let Err(e) =
+                reader.discover_file(path, modified_at(meta.modified()), &canceled, &mut found)
+            {
                 found.report(path, e);
             }
         }

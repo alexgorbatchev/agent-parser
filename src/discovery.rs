@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     fmt,
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     str::FromStr,
@@ -577,15 +577,14 @@ fn walk(
         let Some(parts) = parts else { continue };
         let path = root.join(relative);
         match entry.metadata() {
-            Ok(meta) => visit(&path, &parts, modified_at(&meta), found),
+            Ok(meta) => visit(&path, &parts, modified_at(meta.modified()), found),
             Err(error) => found.report(&path, error),
         }
     }
 }
 
-fn modified_at(meta: &Metadata) -> i64 {
-    meta.modified()
-        .map(|time| chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis())
+fn modified_at(time: io::Result<std::time::SystemTime>) -> i64 {
+    time.map(|time| chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis())
         .unwrap_or_default()
 }
 

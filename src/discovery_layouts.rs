@@ -370,7 +370,7 @@ pub(super) fn agy_sources(root: &Path, is_canceled: &dyn Fn() -> bool, found: &m
         else {
             continue;
         };
-        let mut source = SessionSource::new(Harness::Agy, id, &path, modified_at(&meta));
+        let mut source = SessionSource::new(Harness::Agy, id, &path, modified_at(meta.modified()));
         let summary = summaries.get(id);
         source.archived = summary.is_some_and(|v| v.archived);
         let cached = crate::agy_metadata::workspace_paths(

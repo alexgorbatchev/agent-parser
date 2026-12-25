@@ -63,7 +63,7 @@ pub(super) fn copilot(root: &Path, canceled: &dyn Fn() -> bool, found: &mut Disc
             let mut source = SessionSource::new(Harness::Copilot, id, path, mtime);
             if yaml.is_file() {
                 if let Ok(meta) = yaml.metadata() {
-                    source.modified_at = mtime.max(super::modified_at(&meta));
+                    source.modified_at = mtime.max(super::modified_at(meta.modified()));
                 }
                 match fs::read_to_string(&yaml).and_then(|text| {
                     serde_saphyr::from_str::<Workspace>(&text).map_err(|_| {

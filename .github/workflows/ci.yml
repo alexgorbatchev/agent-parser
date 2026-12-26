@@ -23,7 +23,7 @@ jobs:
       - uses: extractions/setup-just@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       - name: Install Rust components
         run: rustup component add rustfmt clippy llvm-tools --toolchain stable
       - uses: Swatinem/rust-cache@v2

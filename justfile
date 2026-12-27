@@ -41,7 +41,7 @@ coverage:
     cargo llvm-cov --all-targets --locked --ignore-filename-regex '(^|/)(tests|scripts)/' --fail-under-lines 90 --fail-under-functions 90
 
 typecheck:
-    bun x --package typescript@7.1.2 tsc --noEmit docs/harness-logs/*.ts
+    bun check --no-script docs/harness-logs/*.ts
 
 check: fmt-check lint test coverage typecheck
 

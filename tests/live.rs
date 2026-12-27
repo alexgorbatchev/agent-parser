@@ -189,3 +189,97 @@ fn antigravity_stream_emits_one_tool_call_and_normalizes_usage() {
     assert!(parser.parse_line(b" \n").unwrap().is_empty());
     assert!(LiveParser::new("pi").is_err());
 }
+
+#[test]
+fn live_parser_preserves_cost_stop_reasons_and_partial_snapshots() {
+    let mut claude = LiveParser::new("claude").unwrap();
+    feed(
+        &mut claude,
+        json!({"type":"system","subtype":"init","session_id":"sess-1","model":"claude-opus-5-6"}),
+        &["run_started"],
+    );
+    assert!(claude.result().is_none());
+    assert_eq!(claude.snapshot().session_id, "sess-1");
+    assert_eq!(claude.snapshot().model, "claude-opus-5-6");
+
+    let events = claude
+        .parse_line(
+            json!({
+                "type":"result",
+                "subtype":"success",
+                "is_error":true,
+                "result":"Invalid API key",
+                "total_cost_usd":0.0,
+                "stop_reason":"stop_sequence",
+                "terminal_reason":"api_error"
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data.raw_harness_cost, Some(0.0));
+    assert_eq!(events[0].data.stop_reason.as_deref(), Some("stop_sequence"));
+    let result = claude.result().unwrap();
+    assert!(result.is_error);
+    assert_eq!(result.native_subtype, "success");
+    assert_eq!(result.terminal_reason, "api_error");
+    assert_eq!(result.stop_reason, "stop_sequence");
+    assert_eq!(result.error_message, "Invalid API key");
+    assert_eq!(result.cost_usd, Some(0.0));
+
+    feed(
+        &mut claude,
+        json!({
+            "type":"result",
+            "subtype":"error_max_budget_usd",
+            "is_error":true,
+            "total_cost_usd":1.2345,
+            "stop_reason":"end_turn",
+            "errors":["budget reached"]
+        }),
+        &["run_result"],
+    );
+    let budget = claude.result().unwrap();
+    assert_eq!(budget.native_subtype, "error_max_budget_usd");
+    assert_eq!(budget.cost_usd, Some(1.2345));
+    assert_eq!(budget.error_message, "budget reached");
+    assert_eq!(budget.terminal_reason, "");
+
+    let mut codex = LiveParser::new("codex").unwrap();
+    feed(
+        &mut codex,
+        json!({"type":"thread.started","thread_id":"codex-1"}),
+        &["run_started"],
+    );
+    assert!(codex.result().is_none());
+    assert_eq!(codex.snapshot().session_id, "codex-1");
+    feed(
+        &mut codex,
+        json!({"type":"turn.failed","error":{"code":"rate_limit_error","message":"slow down"},"stop_reason":"error","terminal_reason":"api_error"}),
+        &["run_result"],
+    );
+    let failed = codex.result().unwrap();
+    assert!(failed.is_error);
+    assert_eq!(failed.native_subtype, "rate_limit_error");
+    assert_eq!(failed.error_message, "slow down");
+    assert_eq!(failed.stop_reason, "error");
+    assert_eq!(failed.terminal_reason, "api_error");
+
+    let mut agy = LiveParser::new("agy").unwrap();
+    feed(
+        &mut agy,
+        json!({"event":"init","conversation_id":"agy-1","init":{"cwd":"/repo","model":"gemini"}}),
+        &["run_started"],
+    );
+    assert_eq!(agy.snapshot().session_id, "agy-1");
+    feed(
+        &mut agy,
+        json!({"event":"result","result":{"status":"SUCCESS","response":"ok","total_cost_usd":0.42,"stop_reason":"end_turn","terminal_reason":"completed"}}),
+        &["run_result"],
+    );
+    let done = agy.result().unwrap();
+    assert_eq!(done.cost_usd, Some(0.42));
+    assert_eq!(done.stop_reason, "end_turn");
+    assert_eq!(done.terminal_reason, "completed");
+}

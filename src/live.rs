@@ -22,11 +22,17 @@ pub struct LiveResult {
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
     pub is_error: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error_message: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub native_subtype: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stop_reason: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub terminal_reason: String,
 }
 
 fn present_value<'de, D: Deserializer<'de>>(decoder: D) -> Result<Option<Value>, D::Error> {
@@ -73,6 +79,11 @@ impl LiveParser {
         self.ended.then_some(&self.result)
     }
 
+    /// Read the latest accumulated result metadata, even before a terminal result arrives.
+    pub fn snapshot(&self) -> &LiveResult {
+        &self.result
+    }
+
     /// Parse one process output line. Blank lines and unknown record types emit no events.
     pub fn parse_line(&mut self, line: &[u8]) -> Result<Vec<ParsedEvent>, Error> {
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -104,6 +115,8 @@ impl LiveParser {
             EventData {
                 result: Some(self.result.clone()),
                 usage: self.result.usage.clone(),
+                raw_harness_cost: self.result.cost_usd,
+                stop_reason: opt(&self.result.stop_reason),
                 is_error: Some(self.result.is_error),
                 ..Default::default()
             },
@@ -122,11 +135,19 @@ impl LiveParser {
             }
             "turn.completed" => {
                 set_usage(&mut self.result, raw)?;
+                self.result.stop_reason = s(raw, "stop_reason").into();
+                self.result.terminal_reason = s(raw, "terminal_reason").into();
                 return Ok(self.finish());
             }
             "turn.failed" => {
                 self.result.is_error = true;
-                self.result.error_message = native_error(&raw["error"]).into();
+                let err = &raw["error"];
+                self.result.error_message = native_error(err).into();
+                self.result.native_subtype = opt(s(err, "code"))
+                    .or_else(|| opt(s(err, "type")))
+                    .unwrap_or_else(|| "turn.failed".into());
+                self.result.stop_reason = s(raw, "stop_reason").into();
+                self.result.terminal_reason = s(raw, "terminal_reason").into();
                 return Ok(self.finish());
             }
             "error" => live_event(
@@ -219,20 +240,32 @@ impl LiveParser {
             "assistant" | "user" => self.claude_message(kind, &raw["message"]),
             "result" => {
                 set_usage(&mut self.result, raw)?;
+                if let Some(cost) = raw["total_cost_usd"].as_f64().filter(|v| v.is_finite()) {
+                    self.result.cost_usd = Some(cost);
+                }
                 let subtype = s(raw, "subtype");
                 self.result.is_error =
                     raw["is_error"].as_bool().unwrap_or(false) || subtype.starts_with("error");
                 self.result.native_subtype = subtype.into();
+                self.result.stop_reason = s(raw, "stop_reason").into();
+                self.result.terminal_reason = s(raw, "terminal_reason").into();
                 self.result.has_text = raw["result"].is_string();
                 self.result.text = s(raw, "result").into();
                 self.result.structured_output = raw.get("structured_output").cloned();
-                self.result.error_message = raw["errors"]
+                let errors = raw["errors"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join("\n");
+                self.result.error_message = if !errors.is_empty() {
+                    errors
+                } else if self.result.is_error {
+                    self.result.text.clone()
+                } else {
+                    String::new()
+                };
                 Ok(self.finish())
             }
             _ => Ok(vec![]),

@@ -112,9 +112,18 @@ impl LiveParser {
             let native: AgyUsage = serde_json::from_value(raw["usage"].clone())?;
             self.result.usage = Some(native.normalized()?);
         }
+        if let Some(cost) = raw["total_cost_usd"]
+            .as_f64()
+            .or_else(|| raw["cost_usd"].as_f64())
+            .filter(|v| v.is_finite())
+        {
+            self.result.cost_usd = Some(cost);
+        }
         update_text(&mut self.result.session_id, s(raw, "conversation_id"));
         let status = s(raw, "status");
         self.result.native_subtype = status.into();
+        self.result.stop_reason = s(raw, "stop_reason").into();
+        self.result.terminal_reason = s(raw, "terminal_reason").into();
         self.result.is_error = status != "SUCCESS";
         self.result.error_message = s(raw, "error").into();
         let response = raw["response"].as_str();

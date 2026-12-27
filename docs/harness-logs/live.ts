@@ -15,9 +15,12 @@ export interface ILiveResult {
   model?: string;
   sessionId?: string;
   usage?: ILiveUsage;
+  costUsd?: number;
   isError: boolean;
   errorMessage?: string;
   nativeSubtype?: string;
+  stopReason?: string;
+  terminalReason?: string;
 }
 
 /** Extensions to the existing normalized EventData contract. */
